@@ -77,7 +77,8 @@ import { config as loadEnv } from 'dotenv';
 import { and, asc, desc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm';
 
 import { loadAuthenticatedUser } from '../context';
-import { login, refreshSession } from '../services/auth.service';
+import { hashRefreshToken } from '../lib/jwt';
+import { login, logout, refreshSession } from '../services/auth.service';
 import {
   calculateCompletedOrders,
   calculateForDay,
@@ -901,7 +902,38 @@ async function run(db: Database): Promise<void> {
   const sessionA = await openSession();
   const sessionB = await openSession();
 
-  await refreshSession(db, sessionA, null);
+  const rotatedA = await refreshSession(db, sessionA, null);
+  const accepts = (token: string): Promise<boolean> =>
+    refreshSession(db, token, null).then(
+      () => true,
+      () => false,
+    );
+
+  // Ответ с новой парой потерялся: повтор в первые секунды — не кража.
+  check('сессии: повтор только что заменённого токена принимается', await accepts(sessionA));
+  check('сессии: такой повтор не гасит выданный взамен', await accepts(rotatedA.refreshToken));
+
+  const sessionC = await openSession();
+  const parallel = await Promise.all([accepts(sessionC), accepts(sessionC)]);
+  check('сессии: два одновременных обновления одним токеном проходят оба', parallel.every(Boolean));
+
+  // Отдельный сотрудник: отказ здесь гасит все сессии, а они нужны ниже.
+  const openSellerSession = async (): Promise<string> =>
+    (await login(db, { phone: seller.phone, password: SMOKE_PASSWORD })).refreshToken;
+  const loggedOut = await openSellerSession();
+  await logout(db, loggedOut);
+  check('сессии: после выхода запас времени не действует', !(await accepts(loggedOut)));
+
+  const replaced = await openSellerSession();
+  const successor = await refreshSession(db, replaced, null);
+  await logout(db, successor.refreshToken);
+  check('сессии: выход гасит и запас у заменённого токена', !(await accepts(replaced)));
+
+  // Запас истёк — дальше та же кража, что и прежде.
+  await db
+    .update(refreshTokens)
+    .set({ revokedAt: new Date(Date.now() - 31_000) })
+    .where(eq(refreshTokens.tokenHash, hashRefreshToken(sessionA)));
 
   const reuseRejected = await refreshSession(db, sessionA, null).then(
     () => false,

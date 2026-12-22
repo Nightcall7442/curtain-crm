@@ -12,6 +12,7 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, isNull, lt, or } from 'drizzle-orm';
 
 import { generateRefreshToken, hashRefreshToken, signAccessToken } from '../lib/jwt';
+import { REFRESH_REUSE_GRACE_MS } from '../lib/constants';
 import { loadAuthenticatedUser } from '../context';
 import { recordAudit } from './audit.service';
 import type { AuthenticatedUser } from '../types';
@@ -190,20 +191,34 @@ export async function issueTokens(
   userId: number,
   userAgent: string | null,
 ): Promise<AuthTokens> {
+  return (await issueTokenPair(executor, userId, userAgent)).tokens;
+}
+
+/** То же с номером записи: обновление ссылается на него из старого токена. */
+async function issueTokenPair(
+  executor: DbExecutor,
+  userId: number,
+  userAgent: string | null,
+): Promise<{ readonly id: number; readonly tokens: AuthTokens }> {
   const refresh = generateRefreshToken();
 
-  await executor.insert(refreshTokens).values({
-    userId,
-    tokenHash: refresh.tokenHash,
-    userAgent,
-    expiresAt: refresh.expiresAt,
-  });
+  const [row] = await executor
+    .insert(refreshTokens)
+    .values({
+      userId,
+      tokenHash: refresh.tokenHash,
+      userAgent,
+      expiresAt: refresh.expiresAt,
+    })
+    .returning({ id: refreshTokens.id });
+  if (row === undefined) throw new Error('refresh-токен не сохранён');
 
-  return {
+  const tokens: AuthTokens = {
     accessToken: await signAccessToken(userId),
     refreshToken: refresh.token,
     refreshTokenExpiresAt: refresh.expiresAt,
   };
+  return { id: row.id, tokens };
 }
 
 /**
@@ -213,6 +228,11 @@ export async function issueTokens(
  * это признак кражи: злоумышленник использует украденную копию после того,
  * как её обновил законный владелец (или наоборот). В таком случае гасим все
  * сессии сотрудника и требуем повторного входа.
+ *
+ * Исключение — `REFRESH_REUSE_GRACE_MS` после обновления: ответ мог
+ * потеряться по дороге, и телефон честно повторяет старый токен. Запас
+ * действует, только пока жив выданный взамен: после выхода, смены пароля
+ * или увольнения старый токен не оживает.
  */
 export async function refreshSession(
   db: Database,
@@ -240,27 +260,35 @@ export async function refreshSession(
     | { readonly kind: 'inactive' };
 
   const outcome = await db.transaction(async (tx): Promise<Outcome> => {
-    const stored = await tx.query.refreshTokens.findFirst({
-      where: eq(refreshTokens.tokenHash, tokenHash),
-    });
+    // Блокировка строки: два одновременных обновления идут по очереди, и
+    // второе видит, что токен уже заменён.
+    const [stored] = await tx
+      .select()
+      .from(refreshTokens)
+      .where(eq(refreshTokens.tokenHash, tokenHash))
+      .for('update');
 
     if (stored === undefined) return { kind: 'unknown' };
 
     // Предъявлен уже отозванный токен — признак кражи. Сам отзыв делаем
     // ПОСЛЕ выхода из транзакции, иначе он не переживёт отказа.
-    if (stored.revokedAt !== null) return { kind: 'reused', userId: stored.userId };
+    if (stored.revokedAt !== null && !(await isWithinReuseGrace(tx, stored))) {
+      return { kind: 'reused', userId: stored.userId };
+    }
 
     if (stored.expiresAt.getTime() <= Date.now()) return { kind: 'expired' };
 
     const user = await loadAuthenticatedUser(tx, stored.userId);
     if (user === null) return { kind: 'inactive' };
 
-    await tx
-      .update(refreshTokens)
-      .set({ revokedAt: new Date() })
-      .where(eq(refreshTokens.id, stored.id));
-
-    const tokens = await issueTokens(tx, stored.userId, userAgent);
+    const { id, tokens } = await issueTokenPair(tx, stored.userId, userAgent);
+    // Повтор срок не продлевает: отсчёт идёт от первого обновления.
+    if (stored.revokedAt === null) {
+      await tx
+        .update(refreshTokens)
+        .set({ revokedAt: new Date(), replacedById: id })
+        .where(eq(refreshTokens.id, stored.id));
+    }
     return { kind: 'ok', tokens, user };
   });
 
@@ -290,6 +318,21 @@ export async function refreshSession(
     case 'expired':
       throw sessionExpired();
   }
+}
+
+/** Недавно заменённый токен, чей преемник ещё жив, — повтор, а не кража. */
+async function isWithinReuseGrace(
+  executor: DbExecutor,
+  stored: typeof refreshTokens.$inferSelect,
+): Promise<boolean> {
+  if (stored.revokedAt === null || stored.replacedById === null) return false;
+  if (Date.now() - stored.revokedAt.getTime() > REFRESH_REUSE_GRACE_MS) return false;
+
+  const [successor] = await executor
+    .select({ revokedAt: refreshTokens.revokedAt })
+    .from(refreshTokens)
+    .where(eq(refreshTokens.id, stored.replacedById));
+  return successor !== undefined && successor.revokedAt === null;
 }
 
 /* -------------------------------------------------------------------------- */
