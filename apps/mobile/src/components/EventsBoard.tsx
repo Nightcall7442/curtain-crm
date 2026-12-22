@@ -1,5 +1,5 @@
 import { formatIsoDateShort, todayIso } from '@curtain-crm/shared';
-import * as ImagePicker from 'expo-image-picker';
+import * as ImagePicker from '../lib/imagePicker';
 import { useState, type ReactElement } from 'react';
 import { Alert, Image, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 

@@ -1,5 +1,5 @@
 import { formatTime, Role } from '@curtain-crm/shared';
-import * as ImagePicker from 'expo-image-picker';
+import * as ImagePicker from '../lib/imagePicker';
 import { useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, View } from 'react-native';
 

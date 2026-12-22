@@ -1,6 +1,8 @@
 import { DEFAULT_LOCALE, type Locale } from '@curtain-crm/shared';
 import { TRPCClientError } from '@trpc/client';
 
+import { Platform } from 'react-native';
+
 import { ensureReadable, readableFailure } from './readableResponse';
 import { noteServerTime } from './serverClock';
 import { resolveApiUrl } from './trpc';
@@ -18,7 +20,18 @@ import { tokenStorage } from './storage';
  * отозванный токен — сервер расценил бы это как кражу и погасил все сессии.
  */
 
-let refreshInFlight: Promise<boolean> | null = null;
+/**
+ * Чем кончилось обновление.
+ *
+ * `rejected` — сервер прямо отказал: сессии больше нет, пора на вход.
+ * `unavailable` — ответа по существу не было (обрыв, 502 при выкладке, 429):
+ * о сессии это не говорит ничего, и токены трогать нельзя. Прежде оба случая
+ * были одним `false`, и пропавшая на секунду сеть выкидывала на экран входа.
+ * `ended` — за это время человек вышел сам.
+ */
+type RefreshOutcome = 'refreshed' | 'rejected' | 'unavailable' | 'ended';
+
+let refreshInFlight: Promise<RefreshOutcome> | null = null;
 
 /**
  * Номер сессии: растёт на каждом выходе.
@@ -54,10 +67,58 @@ export function setSessionExpiredHandler(handler: (() => void) | null): void {
   onSessionExpired = handler;
 }
 
-async function refreshTokens(): Promise<boolean> {
+/** Сколько ждать соседнюю вкладку: замороженная не должна запереть эту навсегда. */
+const TAB_LOCK_WAIT_MS = 10_000;
+
+/**
+ * Обновление — одно на ВСЕ вкладки браузера.
+ *
+ * `refreshInFlight` бережёт от двух обновлений внутри страницы, но PWA и
+ * открытая рядом вкладка делят один `localStorage`: обе предъявляли один и
+ * тот же одноразовый токен, сервер видел кражу и гасил сотруднику все
+ * устройства. Замок браузера пускает их по очереди, и вторая находит в
+ * хранилище уже свежую пару.
+ */
+async function refreshOnce(usedAuthorization: string | null): Promise<RefreshOutcome> {
+  if (Platform.OS !== 'web') return refreshTokens();
+
+  const run = async (): Promise<RefreshOutcome> => {
+    const epoch = sessionEpoch;
+    const stored = await tokenStorage.restore();
+    if (epoch !== sessionEpoch) return 'ended';
+    if (stored !== null && stored.accessToken !== '' && `Bearer ${stored.accessToken}` !== usedAuthorization) {
+      return 'refreshed';
+    }
+    return refreshTokens();
+  };
+
+  // Старые браузеры (iOS до 15.4) замков не знают — там остаётся прежнее поведение.
+  const locks = (navigator as { locks?: LockManager }).locks;
+  if (locks === undefined) return run();
+
+  const waiting = new AbortController();
+  const timer = setTimeout(() => {
+    waiting.abort();
+  }, TAB_LOCK_WAIT_MS);
+  let entered = false;
+  try {
+    return await locks.request('curtain_crm_refresh', { signal: waiting.signal }, () => {
+      entered = true;
+      clearTimeout(timer);
+      return run();
+    });
+  } catch (error) {
+    if (entered) throw error;
+    return run();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshTokens(): Promise<RefreshOutcome> {
   const epoch = sessionEpoch;
   const refreshToken = await tokenStorage.getRefreshToken();
-  if (refreshToken === null) return false;
+  if (refreshToken === null) return 'rejected';
 
   try {
     const response = await fetch(`${resolveApiUrl()}/auth.refresh`, {
@@ -66,17 +127,21 @@ async function refreshTokens(): Promise<boolean> {
       body: JSON.stringify({ json: { refreshToken } }),
     });
 
-    if (!response.ok) return false;
+    // 400 — токен испорчен, 401 — отозван или истёк, 403 — учётная запись отключена.
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      return epoch === sessionEpoch ? 'rejected' : 'ended';
+    }
+    if (!response.ok) return 'unavailable';
 
     const payload: unknown = await response.json();
     const tokens = extractTokens(payload);
-    if (tokens === null) return false;
-    if (epoch !== sessionEpoch) return false;
+    if (tokens === null) return 'unavailable';
+    if (epoch !== sessionEpoch) return 'ended';
 
     await tokenStorage.save(tokens);
-    return true;
+    return 'refreshed';
   } catch {
-    return false;
+    return 'unavailable';
   }
 }
 
@@ -133,32 +198,42 @@ export const authFetch: typeof fetch = async (input, init) => {
     return readableFailure(input, NO_CONNECTION[requestLocale], 503);
   }
 
-  if (response.status !== 401) return ensureReadable(input, response, SERVER_UNAVAILABLE[requestLocale]);
-  if ((await tokenStorage.getRefreshToken()) === null) return response;
+  /*
+    Две попытки, а не одна: пара, которую сохранила соседняя вкладка, за
+    время простоя сама могла протухнуть — тогда второй круг её обновит.
+  */
+  let used = localized.get('authorization');
+  for (let attempt = 0; attempt < 2 && response.status === 401; attempt += 1) {
+    if ((await tokenStorage.getRefreshToken()) === null) return response;
 
-  refreshInFlight ??= refreshTokens().finally(() => {
-    refreshInFlight = null;
-  });
+    refreshInFlight ??= refreshOnce(used).finally(() => {
+      refreshInFlight = null;
+    });
+    const outcome = await refreshInFlight;
 
-  const refreshed = await refreshInFlight;
+    if (outcome === 'ended') return response;
+    // Не 401: на него приложение ответило бы выходом, а сессия, скорее всего, жива.
+    if (outcome === 'unavailable') return readableFailure(input, NO_CONNECTION[requestLocale], 503);
+    if (outcome === 'rejected') {
+      await tokenStorage.clear();
+      onSessionExpired?.();
+      return response;
+    }
 
-  if (!refreshed) {
-    await tokenStorage.clear();
-    onSessionExpired?.();
-    return response;
+    const token = tokenStorage.getAccessTokenSync();
+    used = token === null ? null : `Bearer ${token}`;
+    const headers = new Headers(localized);
+    if (used !== null) headers.set('authorization', used);
+
+    try {
+      response = await fetch(input, { ...init, headers });
+    } catch (error) {
+      console.warn(`Нет связи с API после обновления токена: ${String(error)}`);
+      return readableFailure(input, NO_CONNECTION[requestLocale], 503);
+    }
   }
 
-  const headers = new Headers(init?.headers);
-  const token = tokenStorage.getAccessTokenSync();
-  if (token !== null) headers.set('authorization', `Bearer ${token}`);
-  headers.set('x-locale', requestLocale);
-
-  try {
-    return await ensureReadable(input, await fetch(input, { ...init, headers }), SERVER_UNAVAILABLE[requestLocale]);
-  } catch (error) {
-    console.warn(`Нет связи с API после обновления токена: ${String(error)}`);
-    return readableFailure(input, NO_CONNECTION[requestLocale], 503);
-  }
+  return ensureReadable(input, response, SERVER_UNAVAILABLE[requestLocale]);
 };
 
 /**

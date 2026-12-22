@@ -9,7 +9,7 @@ import {
   type Department,
   type Role,
 } from '@curtain-crm/shared';
-import * as ImagePicker from 'expo-image-picker';
+import * as ImagePicker from '../lib/imagePicker';
 import { useState, type ReactElement } from 'react';
 import {
   ActivityIndicator,

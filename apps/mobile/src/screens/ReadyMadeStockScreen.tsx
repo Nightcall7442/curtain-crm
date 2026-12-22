@@ -7,7 +7,7 @@ import {
   type OrderItemKind as OrderItemKindName,
   parseMoney,
 } from '@curtain-crm/shared';
-import * as ImagePicker from 'expo-image-picker';
+import * as ImagePicker from '../lib/imagePicker';
 import { useNavigation } from '@react-navigation/native';
 import { useMemo, useState, type ReactElement } from 'react';
 import {
