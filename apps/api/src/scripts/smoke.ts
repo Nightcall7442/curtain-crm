@@ -2333,7 +2333,16 @@ async function run(db: Database): Promise<void> {
 
   // Отменённый заказ денег не принимает, хотя остаток у него положительный.
   const cancelledDebt = await makeDebtOrder('отменён', OrderStatus.SEWING_IN_PROGRESS, '300000.00', '0');
+  await db.update(orders).set({ discountAmount: '70000.00', discountReason: 'Смоук' }).where(eq(orders.id, cancelledDebt.id));
+  const discountsNow = async () => (await dayReport(db, cashRange, branch.id)).discounts;
+  const discountsBefore = await discountsNow();
   await caller.orders.cancel({ id: cancelledDebt.id, reason: 'Клиент передумал' });
+  const discountsAfter = await discountsNow();
+  check(
+    'касса: скидка отменённого заказа уходит из отчёта дня — и из суммы, и из счёта',
+    discountsBefore.total - discountsAfter.total === parseMoney('70000') && discountsBefore.count - discountsAfter.count === 1,
+    `${JSON.stringify(discountsBefore)} → ${JSON.stringify(discountsAfter)}`,
+  );
   await expectRejectedWith(
     'оплата: по отменённому заказу не принимается',
     () => caller.payments.acceptForOrder({ id: cancelledDebt.id, amount: 1000, method: PaymentMethod.CASH }),
