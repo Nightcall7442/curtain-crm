@@ -297,6 +297,8 @@ export interface DayReport {
   }[];
   readonly byMethod: Readonly<Record<PaymentMethodName, MoneyMinor>>;
   readonly total: MoneyMinor;
+  /** Возвращено клиентам по способам: выручка способа — `byMethod` минус это. */
+  readonly refundsByMethod: Readonly<Record<PaymentMethodName, MoneyMinor>>;
   /** Ушло за период. */
   readonly out: {
     readonly payroll: MoneyMinor;
@@ -332,6 +334,9 @@ export async function dayReport(
     group by p.kind, p.method`);
   // (виды перебираются ниже: приход — в сетку, расход и чеки — отдельно)
 
+  const emptyByMethod = (): Record<PaymentMethodName, MoneyMinor> =>
+    Object.fromEntries(PAYMENT_METHODS.map((method) => [method, 0])) as Record<PaymentMethodName, MoneyMinor>;
+  const refundsByMethod = emptyByMethod();
   const grid = new Map<string, MoneyMinor>();
   let terminalChecks = 0;
   const out = { payroll: 0, purchases: 0, refunds: 0 };
@@ -341,15 +346,16 @@ export async function dayReport(
     const method = toText(cell['method']) as PaymentMethodName;
     const amount = money(cell['amount']);
     if (kind === PaymentKind.PAYROLL) out.payroll += amount;
-    else if (kind === PaymentKind.REFUND) out.refunds += amount;
+    else if (kind === PaymentKind.REFUND) {
+      out.refunds += amount;
+      refundsByMethod[method] += amount;
+    }
     else if (kind === PaymentKind.COLLECTION) collected += amount;
     // Чек терминала — не деньги кассы: только штука в норму дня.
     else if (kind === PaymentKind.TERMINAL_CHECK) terminalChecks += Number.parseInt(toText(cell['n']), 10);
     else grid.set(`${kind}:${method}`, amount);
   }
 
-  const emptyByMethod = (): Record<PaymentMethodName, MoneyMinor> =>
-    Object.fromEntries(PAYMENT_METHODS.map((method) => [method, 0])) as Record<PaymentMethodName, MoneyMinor>;
   const byMethod = emptyByMethod();
   const rows = PAYMENT_INCOME_KINDS.map((kind) => {
     const rowByMethod = emptyByMethod();
@@ -398,6 +404,7 @@ export async function dayReport(
   return {
     rows,
     byMethod,
+    refundsByMethod,
     total: PAYMENT_METHODS.reduce((sum, method) => sum + byMethod[method], 0),
     out,
     collected,
