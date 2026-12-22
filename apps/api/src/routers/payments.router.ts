@@ -1,10 +1,9 @@
-import { orders, userRoles, type DbExecutor } from '@curtain-crm/db';
+import { orders } from '@curtain-crm/db';
 import {
   isManagement,
   OrderStatus,
   moneyToDecimalString,
   parseMoney,
-  MANAGEMENT_ROLES,
   paymentIncomeKindSchema,
   PAYMENT_KINDS,
   PaymentKind,
@@ -12,7 +11,7 @@ import {
   Role,
 } from '@curtain-crm/shared';
 import { TRPCError } from '@trpc/server';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { idSchema, moneySchema, optionalText } from '../lib/schemas';
@@ -51,15 +50,6 @@ export function dayRange(day: string): { from: Date; to: Date } {
 /** Сегодня по Ташкенту, `YYYY-MM-DD` — не по UTC, где до пяти утра ещё вчера. */
 export const workshopToday = (): string =>
   new Date(Date.now() + WORKSHOP_OFFSET_MS).toISOString().slice(0, 10);
-
-/** Кто считается кассой: наличные этих людей в ящике сразу. */
-export async function managementIds(executor: DbExecutor): Promise<number[]> {
-  const rows = await executor
-    .select({ userId: userRoles.userId })
-    .from(userRoles)
-    .where(inArray(userRoles.role, [...MANAGEMENT_ROLES]));
-  return [...new Set(rows.map((row) => row.userId))];
-}
 
 /** Пространство advisory-замков инкассации — чтобы не пересечься с чужими замками. */
 const LOCK_COLLECT = 7_001;
@@ -211,16 +201,16 @@ export const paymentsRouter = router({
   /**
    * Наличные на руках.
    *
-   * Сотруднику — свои, чтобы знать, сколько сдать; руководству — по всем,
-   * у кого что-то есть. У руководства «на руках» нет: принятое им — касса.
+   * Сотруднику — свои, чтобы знать, сколько сдать; руководству — ещё и по
+   * всем, у кого что-то есть. Принятое руководством — сразу касса, но у
+   * повышенного продавца может остаться несданное с прежней роли.
    */
   onHands: protectedProcedure.query(async ({ ctx }) => {
-    if (!isManagement(ctx.user.roles)) {
-      return { onHands: moneyToDecimalString(await onHands(ctx.db, ctx.user.id)), byUser: [] };
-    }
-    const byUser = await onHandsByUser(ctx.db, await managementIds(ctx.db));
+    const own = moneyToDecimalString(await onHands(ctx.db, ctx.user.id));
+    if (!isManagement(ctx.user.roles)) return { onHands: own, byUser: [] };
+    const byUser = await onHandsByUser(ctx.db);
     return {
-      onHands: moneyToDecimalString(0),
+      onHands: own,
       byUser: byUser.map((row) => ({ ...row, onHands: moneyToDecimalString(row.onHands) })),
     };
   }),
@@ -239,9 +229,6 @@ export const paymentsRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      if (isManagement(ctx.user.roles)) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Наличные руководства и так в кассе — сдавать нечего' });
-      }
       const branchId = requireBranch(ctx.user.primaryBranchId);
       const amount = parseMoney(input.amount);
       return ctx.db.transaction(async (tx) => {
@@ -249,6 +236,9 @@ export const paymentsRouter = router({
         // чем на руках»: замок на человека до конца транзакции.
         await tx.execute(sql`select pg_advisory_xact_lock(${LOCK_COLLECT}, ${ctx.user.id})`);
         const held = await onHands(tx, ctx.user.id);
+        if (held === 0 && isManagement(ctx.user.roles)) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'Наличные руководства и так в кассе — сдавать нечего' });
+        }
         if (amount > held) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: 'Сумма больше, чем на руках' });
         }
@@ -333,14 +323,14 @@ export const paymentsRouter = router({
               from: dayRange(input.from ?? workshopToday()).from,
               to: dayRange(input.to ?? workshopToday()).to,
             };
-      return dayReport(ctx.db, range, input.branchId, await managementIds(ctx.db));
+      return dayReport(ctx.db, range, input.branchId);
     }),
 
   /** Касса и счёт сейчас — для главной руководства. */
   balance: managementProcedure
     .input(z.object({ branchId: idSchema.optional() }).default({}))
     .query(async ({ ctx, input }) =>
-      balance(ctx.db, { at: new Date(), branchId: input.branchId, managementIds: await managementIds(ctx.db) }),
+      balance(ctx.db, { at: new Date(), branchId: input.branchId }),
     ),
 
   /**

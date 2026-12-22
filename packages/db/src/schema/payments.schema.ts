@@ -85,6 +85,15 @@ export const payments = pgTable(
      */
     opening: boolean('opening').notNull().default(false),
 
+    /**
+     * Наличные сразу в ящике, мимо рук: приход принял или возврат выдал тот,
+     * кто В ТОТ МОМЕНТ был руководством. Ставит триггер `payments_set_in_till`
+     * при вставке (переданное значение не учитывается), и
+     * потом не меняется: если смотреть на сегодняшнюю роль, повышение
+     * продавца или снятие админа переписывает кассу за прошлые месяцы.
+     */
+    inTill: boolean('in_till').notNull().default(false),
+
     comment: text('comment'),
 
     // restrict: чьи руки — часть истории кассы.
@@ -116,6 +125,11 @@ export const payments = pgTable(
     check(
       'payments_terminal_pay_type_only_checks',
       sql`${table.terminalPayType} is null or ${table.kind} = 'terminal_check'`,
+    ),
+    // В ящике лежат только наличные приходы (и из него же — возвраты).
+    check(
+      'payments_in_till_cash',
+      sql`not ${table.inTill} or (${table.method} = 'cash' and ${table.kind} not in ('collection', 'payroll', 'terminal_check'))`,
     ),
     // Инкассация — только наличными: безнал через руки не проходит.
     check(

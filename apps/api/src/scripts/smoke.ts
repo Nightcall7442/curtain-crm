@@ -1274,7 +1274,7 @@ async function run(db: Database): Promise<void> {
     from: new Date(today.getTime() - 60 * 60 * 1000),
     to: new Date(today.getTime() + 60 * 60 * 1000),
   };
-  const cash = await dayReport(db, cashRange, branch.id, [admin.id]);
+  const cash = await dayReport(db, cashRange, branch.id);
   const depositRow = cash.rows.find((row) => row.kind === PaymentKind.ORDER_DEPOSIT);
   const balanceRow = cash.rows.find((row) => row.kind === PaymentKind.ORDER_BALANCE);
   check(
@@ -1311,7 +1311,7 @@ async function run(db: Database): Promise<void> {
   );
   // Касса и счёт — накопленным итогом на конец дня: на базе с историей в них
   // и чужие дни, поэтому сверяются слагаемые и то, что сегодняшнее попало.
-  const till = await balance(db, { at: cashRange.to, branchId: branch.id, managementIds: [admin.id] });
+  const till = await balance(db, { at: cashRange.to, branchId: branch.id });
   check(
     'касса: в кассе — сдано и принято руководством минус закупки и возвраты (зарплата — отдельно); на счёте — безнал',
     till.cash.collected >= parseMoney('400000') &&
@@ -1321,6 +1321,47 @@ async function run(db: Database): Promise<void> {
       till.cashless.card >= parseMoney('200000') &&
       till.cashless.total === till.cashless.card + till.cashless.qr + till.cashless.click,
     `в кассе ${moneyToDecimalString(till.cash.total)}, на счёте ${moneyToDecimalString(till.cashless.total)}`,
+  );
+
+  // Смена роли кассу за прошлое не меняет — ни повышение, ни снятие.
+  const cashNow = async () => {
+    const { cash: parts } = await balance(db, { at: cashRange.to, branchId: branch.id });
+    return [parts.total, await onHands(db, seller.id), await onHands(db, admin.id)].join();
+  };
+  const beforeRoles = await cashNow();
+  await db.insert(userRoles).values({ userId: seller.id, role: Role.ADMIN, grantedBy: admin.id });
+  await db.delete(userRoles).where(and(eq(userRoles.userId, admin.id), eq(userRoles.role, Role.ADMIN)));
+  const afterRoles = await cashNow();
+  // А новая проводка считается уже по новой роли: принятое повышенным — в кассе.
+  await post(db, {
+    branchId: branch.id,
+    kind: PaymentKind.OTHER,
+    method: PaymentMethod.CASH,
+    amount: parseMoney('1000'),
+    actorId: seller.id,
+  });
+  const promotedCaller = createCallerFactory(appRouter)({
+    db,
+    user: { ...sellerActor, roles: [Role.SELLER, Role.ADMIN] },
+    requestId: 'smoke',
+    ipAddress: null,
+    userAgent: null,
+    locale: 'ru',
+  });
+  const promotedHands = await onHands(db, seller.id);
+  // Несданное с прежней роли повышенный сдаёт сам.
+  const handed = await promotedCaller.payments.collect({ amount: 1000 }).catch((error: unknown) => String(error));
+  await db.insert(userRoles).values({ userId: admin.id, role: Role.ADMIN, grantedBy: admin.id });
+  await db.delete(userRoles).where(and(eq(userRoles.userId, seller.id), eq(userRoles.role, Role.ADMIN)));
+  check(
+    'касса: повышение продавца и снятие админа не меняют кассу и «на руках» задним числом',
+    beforeRoles === afterRoles,
+    `${beforeRoles} → ${afterRoles}`,
+  );
+  check(
+    'касса: после повышения новые наличные сразу в кассе, а прежние можно сдать',
+    promotedHands === sellerCash && typeof handed === 'object' && handed.onHands === moneyToDecimalString(sellerCash - parseMoney('1000')),
+    JSON.stringify(handed),
   );
 
   // Терминальный чек — фото к приходу по карте, а не второй приход: установщик

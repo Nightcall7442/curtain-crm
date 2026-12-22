@@ -35,7 +35,8 @@ import { getStorage } from './storage.service';
  * расход наличными напрямую. Способа оплаты у закупки нет.
  *
  * Деньги наличными проходят через руки того, кто их принял: до инкассации
- * они «на руках», у руководства — сразу в кассе. Безнал (карта, QR, Click)
+ * они «на руках», у руководства — сразу в кассе (`in_till`; решает роль на
+ * момент проводки, а не сегодняшняя). Безнал (карта, QR, Click)
  * через руки не проходит — он «на счёте».
  */
 
@@ -69,6 +70,7 @@ export interface LedgerPost {
  *
  * Инварианты формы (выплата ↔ расчёт, день только у выплат, инкассация только
  * наличными, сумма > 0) держит база; здесь — только то, чего ей не видно.
+ * Признак «сразу в кассе» (`in_till`) тоже ставит база — по роли в момент записи.
  */
 export async function post(executor: DbExecutor, entry: LedgerPost): Promise<number | null> {
   if (entry.amount <= 0) return null;
@@ -128,7 +130,8 @@ export async function orderPaid(executor: DbExecutor, orderId: number): Promise<
 
 /**
  * Наличные на руках: принял от клиентов − сдал в кассу − вернул клиентам
- * наличными. Ниже нуля не бывает: сдать больше, чем принял, книга не даёт.
+ * наличными. Принятое в роли руководства сюда не входит — оно сразу в кассе.
+ * Ниже нуля не бывает: сдать больше, чем принял, книга не даёт.
  */
 export async function onHands(executor: DbExecutor, userId: number): Promise<MoneyMinor> {
   const [row] = await executor.execute(sql`
@@ -137,20 +140,18 @@ export async function onHands(executor: DbExecutor, userId: number): Promise<Mon
       when p.kind in (${PaymentKind.COLLECTION}, ${PaymentKind.REFUND}) then -p.amount
       else 0 end), 0) as on_hands
     from ${payments} p
-    where p.received_by = ${userId} and p.method = ${PaymentMethod.CASH} and not p.opening`);
+    where p.received_by = ${userId} and p.method = ${PaymentMethod.CASH} and not p.opening and not p.in_till`);
   return Math.max(0, money(row?.['on_hands']));
 }
 
 /**
- * У кого что на руках — только те, у кого больше нуля; руководство исключается снаружи.
+ * У кого что на руках — только те, у кого больше нуля.
  *
  * Уволенные тоже здесь: несданные деньги не исчезают вместе с учётной записью.
  */
 export async function onHandsByUser(
   executor: DbExecutor,
-  excludeUserIds: readonly number[] = [],
 ): Promise<readonly { userId: number; fullName: string; isActive: boolean; onHands: MoneyMinor }[]> {
-  const exclude = excludeUserIds.length === 0 ? sql`` : sql`where u.id not in (${list(excludeUserIds)})`;
   const rows = await executor.execute(sql`
     select u.id as user_id, u.full_name, u.is_active,
       coalesce((select sum(case
@@ -158,9 +159,8 @@ export async function onHandsByUser(
           when p.kind in (${PaymentKind.COLLECTION}, ${PaymentKind.REFUND}) then -p.amount
           else 0 end)
         from ${payments} p
-        where p.received_by = u.id and p.method = ${PaymentMethod.CASH} and not p.opening), 0) as on_hands
+        where p.received_by = u.id and p.method = ${PaymentMethod.CASH} and not p.opening and not p.in_till), 0) as on_hands
     from ${users} u
-    ${exclude}
     order by on_hands desc`);
 
   return [...(rows as Iterable<Record<string, unknown>>)]
@@ -212,14 +212,11 @@ export async function balance(
   input: {
     readonly at: Date;
     readonly branchId?: number | undefined;
-    /** Кто считается кассой. */
-    readonly managementIds: readonly number[];
   },
 ): Promise<LedgerBalance> {
   const to = sql`${sqlTimestamp(input.at)}::timestamptz`;
   const branch = input.branchId === undefined ? sql`` : sql`and p.branch_id = ${input.branchId}`;
   const purchaseBranch = input.branchId === undefined ? sql`` : sql`and o.branch_id = ${input.branchId}`;
-  const managers = input.managementIds.length === 0 ? sql`null` : list(input.managementIds);
 
   const emptyCashless = Object.fromEntries(PAYMENT_METHODS.map((method) => [method, 0])) as Record<
     PaymentMethodName,
@@ -230,7 +227,7 @@ export async function balance(
     select min(p.received_at) as since from ${payments} p
     where not p.opening and (
          p.kind = ${PaymentKind.COLLECTION}
-      or (p.method = ${PaymentMethod.CASH} and p.received_by in (${managers}))
+      or p.in_till
       or p.method in (${CASHLESS}))`);
   const sinceRaw = first?.['since'];
   if (typeof sinceRaw !== 'string' && !(sinceRaw instanceof Date)) {
@@ -247,10 +244,10 @@ export async function balance(
     select
       coalesce(sum(case when p.kind = ${PaymentKind.COLLECTION} then p.amount end), 0) as collected,
       coalesce(sum(case when p.kind in (${INCOME}) and p.method = ${PaymentMethod.CASH}
-                          and p.received_by in (${managers}) then p.amount end), 0) as by_management,
+                          and p.in_till then p.amount end), 0) as by_management,
       coalesce(sum(case when p.kind = ${PaymentKind.PAYROLL} and p.method = ${PaymentMethod.CASH} then p.amount end), 0) as payroll,
       coalesce(sum(case when p.kind = ${PaymentKind.REFUND} and p.method = ${PaymentMethod.CASH}
-                          and p.received_by in (${managers}) then p.amount end), 0) as refunds
+                          and p.in_till then p.amount end), 0) as refunds
     from ${payments} p
     where not p.opening and p.received_at >= ${since} and p.received_at < ${to} ${branch}`);
   const [bought] = await executor.execute(sql`
@@ -323,12 +320,10 @@ export async function dayReport(
   executor: DbExecutor,
   range: { readonly from: Date; readonly to: Date },
   branchId: number | undefined,
-  managementIds: readonly number[],
 ): Promise<DayReport> {
   const from = sql`${sqlTimestamp(range.from)}::timestamptz`;
   const to = sql`${sqlTimestamp(range.to)}::timestamptz`;
   const branch = branchId === undefined ? sql`` : sql`and p.branch_id = ${branchId}`;
-  const managers = managementIds.length === 0 ? sql`null` : list(managementIds);
 
   const cells = await executor.execute(sql`
     select p.kind, p.method, coalesce(sum(p.amount), 0) as amount, count(*) as n
@@ -380,7 +375,7 @@ export async function dayReport(
   const [byManagement] = await executor.execute(sql`
     select coalesce(sum(p.amount), 0) as amount from ${payments} p
     where not p.opening and p.kind in (${INCOME}) and p.method = ${PaymentMethod.CASH}
-      and p.received_by in (${managers})
+      and p.in_till
       and p.received_at >= ${from} and p.received_at < ${to} ${branch}`);
 
   /*
@@ -409,7 +404,7 @@ export async function dayReport(
     cashByManagement: money(byManagement?.['amount']),
     terminalChecks,
     discounts: { total: money(discounted?.['amount']), count: Number.parseInt(toText(discounted?.['n']), 10) || 0 },
-    balance: await balance(executor, { at: range.to, branchId, managementIds }),
+    balance: await balance(executor, { at: range.to, branchId }),
   };
 }
 
