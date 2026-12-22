@@ -1,6 +1,6 @@
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { formatIsoDate } from '@curtain-crm/shared';
-import { useRef, useState, type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useLocale } from '../hooks/useLocale';
@@ -9,6 +9,7 @@ import { colors, hairline, opacity, radius, sizes, spacing, typography } from '.
 import { BottomSheet } from './BottomSheet';
 import { Icon } from './Icon';
 import { SubmitButton } from './SubmitButton';
+import { WebPickerInput } from './WebPickerInput';
 
 /**
  * Дата — системным календарём, а не строкой «2026-09-15» с клавиатуры.
@@ -55,6 +56,7 @@ export function DateField({
 }): ReactElement {
   const { m, locale } = useLocale();
   const [open, setOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
 
   const selected = value === '' ? new Date() : new Date(`${value}T00:00:00`);
 
@@ -75,39 +77,51 @@ export function DateField({
     `ДД.ММ.ГГГГ` и значок. Голый `<input type="date">` показывал дату по
     правилам браузера: «10/05/2026» вместо 05.10.2026 (читается как 10 мая),
     «mm/dd/yyyy» вместо подсказки и чёрный значок браузера рядом с нашим.
-    Теперь поле браузера невидимо и только открывает свой календарь.
+    Поле браузера невидимо и лежит поверх нашего (`WebPickerInput`).
   */
-  const webInput = useRef<HTMLInputElement | null>(null);
-
-  const openPicker = (): void => {
-    if (Platform.OS !== 'web') {
-      setOpen(true);
-      return;
-    }
-    openWebPicker(webInput.current);
-  };
-
+  const isWeb = Platform.OS === 'web';
   const showClear = clearable && value !== '';
+  const content = (
+    <>
+      <Text style={[styles.value, value === '' ? styles.placeholder : null]} numberOfLines={1}>
+        {value === '' ? (emptyText ?? placeholder) : formatIsoDate(value)}
+      </Text>
+      {/*
+        Значок календаря — пока даты нет; с датой на его месте «очистить».
+        Оба сразу не помещались в половинное поле («С» / «По»): дата
+        обрезалась до «20.11.202».
+      */}
+      {!showClear && <Icon name="calendar" size={18} color={colors.textMuted} />}
+    </>
+  );
 
   return (
     <>
       <View style={styles.control}>
-        <Pressable
-          onPress={openPicker}
-          accessibilityRole="button"
-          accessibilityLabel={value === '' ? placeholder : `${placeholder}: ${formatIsoDate(value)}`}
-          style={({ pressed }) => [styles.field, pressed ? styles.pressed : null]}
-        >
-          <Text style={[styles.value, value === '' ? styles.placeholder : null]} numberOfLines={1}>
-            {value === '' ? (emptyText ?? placeholder) : formatIsoDate(value)}
-          </Text>
-          {/*
-            Значок календаря — пока даты нет; с датой на его месте «очистить».
-            Оба сразу не помещались в половинное поле («С» / «По»): дата
-            обрезалась до «20.11.202».
-          */}
-          {!showClear && <Icon name="calendar" size={18} color={colors.textMuted} />}
-        </Pressable>
+        {isWeb ? (
+          <View style={styles.field}>
+            {content}
+            <WebPickerInput
+              type="date"
+              value={value}
+              label={placeholder}
+              onFocusChange={setFocused}
+              onChange={onChange}
+              {...(minimumDate === undefined ? {} : { min: toIso(minimumDate) })}
+            />
+          </View>
+        ) : (
+          <Pressable
+            onPress={() => {
+              setOpen(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={value === '' ? placeholder : `${placeholder}: ${formatIsoDate(value)}`}
+            style={({ pressed }) => [styles.field, pressed ? styles.pressed : null]}
+          >
+            {content}
+          </Pressable>
+        )}
 
         {showClear && (
           <Pressable
@@ -122,28 +136,13 @@ export function DateField({
           </Pressable>
         )}
 
-        {Platform.OS === 'web' && (
-          <input
-            ref={webInput}
-            type="date"
-            value={value}
-            tabIndex={-1}
-            aria-hidden
-            {...(minimumDate === undefined ? {} : { min: toIso(minimumDate) })}
-            onChange={(event) => {
-              onChange(event.target.value);
-            }}
-            style={webPickerAnchor}
-          />
-        )}
-
         {/*
           Рамка — отдельным слоем поверх, а не `borderWidth` самого поля.
           Рамка съедала по точке сверху и снизу, и кнопка внутри выходила 44
           при поле ввода в 46: зона нажатия и замер расходились с видимой
           высотой. Слой нажатий не перехватывает.
         */}
-        <View style={[styles.frame, invalid ? styles.invalid : null]} />
+        <View style={[styles.frame, focused ? styles.focused : null, invalid ? styles.invalid : null]} />
       </View>
 
       {open && Platform.OS === 'android' && (
@@ -190,47 +189,6 @@ export function DateField({
   );
 }
 
-/**
- * Открыть календарь (или часы) браузера у невидимого `<input>`.
- *
- * Общая для всех полей с выбором даты и времени в PWA: `DateField` и время
- * установки. `showPicker` есть во всех живых браузерах; старым хватает
- * фокуса и клика.
- */
-export function openWebPicker(input: HTMLInputElement | null): void {
-  if (input === null) return;
-  if (typeof input.showPicker === 'function') {
-    try {
-      input.showPicker();
-      return;
-    } catch {
-      // Браузер не признал нажатие жестом пользователя — пробуем по-старому.
-    }
-  }
-  input.focus();
-  input.click();
-}
-
-/**
- * Невидимое поле браузера под нашим — только якорь для его календаря.
- *
- * Во всю ширину поля, чтобы всплывающий календарь на компьютере вставал
- * под ним, а не в углу; нажатия до него не доходят — их ловит `Pressable`.
- * Экспортируется для полей времени: якорь должен быть один и тот же.
- */
-export const webPickerAnchor = {
-  position: 'absolute',
-  left: 0,
-  top: 0,
-  width: '100%',
-  height: '100%',
-  margin: 0,
-  padding: 0,
-  border: 'none',
-  opacity: 0,
-  pointerEvents: 'none',
-} as const;
-
 /** Календарная дата по местному времени — без сдвига через UTC. */
 function toIso(date: Date): string {
   const month = (date.getMonth() + 1).toString().padStart(2, '0');
@@ -253,6 +211,9 @@ const styles = StyleSheet.create({
     borderWidth: hairline,
     borderColor: colors.border,
     pointerEvents: 'none',
+  },
+  focused: {
+    borderColor: colors.accent,
   },
   invalid: {
     borderColor: colors.danger,
