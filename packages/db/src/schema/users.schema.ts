@@ -13,6 +13,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 
 import { branches } from './branches.schema';
@@ -253,12 +254,23 @@ export const refreshTokens = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
 
+    /**
+     * Токен, выданный взамен при обновлении. `null` у отозванного — его
+     * погасили выходом, сменой пароля или увольнением, а не обновлением:
+     * такому запасные секунды на повтор не полагаются.
+     */
+    replacedById: integer('replaced_by_id').references((): AnyPgColumn => refreshTokens.id, {
+      onDelete: 'set null',
+    }),
+
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     uniqueIndex('refresh_tokens_hash_unique').on(table.tokenHash),
     index('refresh_tokens_user_idx').on(table.userId),
     index('refresh_tokens_expires_idx').on(table.expiresAt),
+    // Уборка старых токенов проверяет ссылки: без индекса — перебором таблицы.
+    index('refresh_tokens_replaced_by_idx').on(table.replacedById),
   ],
 );
 
