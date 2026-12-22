@@ -1,6 +1,7 @@
 import { orders, payments, purchases, users, type DbExecutor } from '@curtain-crm/db';
 import {
   CASHLESS_METHODS,
+  OrderStatus,
   moneyToDecimalString,
   PAYMENT_INCOME_KINDS,
   PAYMENT_METHODS,
@@ -388,16 +389,18 @@ export async function dayReport(
     Скидки — по дате, когда их дали: заказу при приёме, чеку витрины при
     пробитии. Деньги, которых касса не увидит, владелец хочет видеть рядом
     с выручкой дня, а не выводить по марже.
+    Отменённый заказ не в счёт: денег по нему не ждут, терять нечего. Кто
+    обещал по нему скидку, видно в отчёте «Скидки» — там он с пометкой.
   */
   const saleBranch = branchId === undefined ? sql`` : sql`and s.branch_id = ${branchId}`;
   const [discounted] = await executor.execute(sql`
     select
       (select coalesce(sum(o.discount_amount), 0) from ${orders} o
-        where o.created_at >= ${from} and o.created_at < ${to} ${purchaseBranch})
+        where o.created_at >= ${from} and o.created_at < ${to} and o.status <> ${OrderStatus.CANCELLED} ${purchaseBranch})
       + (select coalesce(sum(s.discount_amount), 0) from retail_sales s
         where s.created_at >= ${from} and s.created_at < ${to} ${saleBranch}) as amount,
       (select count(*) from ${orders} o
-        where o.discount_amount > 0 and o.created_at >= ${from} and o.created_at < ${to} ${purchaseBranch})
+        where o.discount_amount > 0 and o.created_at >= ${from} and o.created_at < ${to} and o.status <> ${OrderStatus.CANCELLED} ${purchaseBranch})
       + (select count(*) from retail_sales s
         where s.discount_amount > 0 and s.created_at >= ${from} and s.created_at < ${to} ${saleBranch}) as n`);
 
