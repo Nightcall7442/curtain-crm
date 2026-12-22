@@ -198,6 +198,7 @@ const EXACT: Readonly<Record<string, string>> = {
   'Приход по карте не найден или не ваш': "Karta orqali tushum topilmadi yoki sizniki emas",
   'В системе нет ни одного филиала': "Tizimda birorta filial yo'q",
   'Возврат больше, чем оплачено по заказу': "Qaytarish buyurtma bo'yicha to'langandan ko'p",
+  'Заказ отменён — принять оплату нельзя': "Buyurtma bekor qilingan — to'lov qabul qilib bo'lmaydi",
   'Сумма больше остатка по заказу': "Summa buyurtma qoldig'idan katta",
   'Сначала начните смену': 'Avval smenani boshlang',
   'Сумма больше, чем на руках': "Summa qo'ldagidan katta",

@@ -804,7 +804,8 @@ export default function OrderDetailPage(): ReactElement {
               paid={data.paidAmount}
               remaining={data.remainingPayment}
               canAccept={
-                isManagement || data.creator.id === user?.id || data.installer?.id === user?.id
+                data.status !== OrderStatusValue.CANCELLED &&
+                (isManagement || data.creator.id === user?.id || data.installer?.id === user?.id)
               }
               canRefund={isManagement}
             />

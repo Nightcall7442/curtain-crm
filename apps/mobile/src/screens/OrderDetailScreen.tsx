@@ -337,7 +337,8 @@ export function OrderDetailScreen({ route }: RootStackScreenProps<'OrderDetail'>
             orderId={orderId}
             remaining={data.remainingPayment}
             canAccept={
-              isManager || data.creator?.id === user?.id || data.installer?.id === user?.id
+              data.status !== OrderStatusValue.CANCELLED &&
+              (isManager || data.creator?.id === user?.id || data.installer?.id === user?.id)
             }
           />
         )}

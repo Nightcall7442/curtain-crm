@@ -141,14 +141,18 @@ export async function onHands(executor: DbExecutor, userId: number): Promise<Mon
   return Math.max(0, money(row?.['on_hands']));
 }
 
-/** У кого что на руках — только те, у кого больше нуля; руководство исключается снаружи. */
+/**
+ * У кого что на руках — только те, у кого больше нуля; руководство исключается снаружи.
+ *
+ * Уволенные тоже здесь: несданные деньги не исчезают вместе с учётной записью.
+ */
 export async function onHandsByUser(
   executor: DbExecutor,
   excludeUserIds: readonly number[] = [],
-): Promise<readonly { userId: number; fullName: string; onHands: MoneyMinor }[]> {
-  const exclude = excludeUserIds.length === 0 ? sql`` : sql`and u.id not in (${list(excludeUserIds)})`;
+): Promise<readonly { userId: number; fullName: string; isActive: boolean; onHands: MoneyMinor }[]> {
+  const exclude = excludeUserIds.length === 0 ? sql`` : sql`where u.id not in (${list(excludeUserIds)})`;
   const rows = await executor.execute(sql`
-    select u.id as user_id, u.full_name,
+    select u.id as user_id, u.full_name, u.is_active,
       coalesce((select sum(case
           when p.kind in (${INCOME}) then p.amount
           when p.kind in (${PaymentKind.COLLECTION}, ${PaymentKind.REFUND}) then -p.amount
@@ -156,13 +160,14 @@ export async function onHandsByUser(
         from ${payments} p
         where p.received_by = u.id and p.method = ${PaymentMethod.CASH} and not p.opening), 0) as on_hands
     from ${users} u
-    where u.is_active = true ${exclude}
+    ${exclude}
     order by on_hands desc`);
 
   return [...(rows as Iterable<Record<string, unknown>>)]
     .map((row) => ({
       userId: Number.parseInt(toText(row['user_id']), 10),
       fullName: toText(row['full_name']),
+      isActive: row['is_active'] === true,
       onHands: money(row['on_hands']),
     }))
     .filter((row) => row.onHands > 0);
