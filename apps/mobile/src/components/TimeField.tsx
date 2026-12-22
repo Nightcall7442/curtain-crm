@@ -1,15 +1,15 @@
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { isClockTime } from '@curtain-crm/shared';
-import { useRef, useState, type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useLocale } from '../hooks/useLocale';
 import { colors, hairline, opacity, radius, sizes, spacing, typography } from '../theme';
 
 import { BottomSheet } from './BottomSheet';
-import { openWebPicker, webPickerAnchor } from './DateField';
 import { Icon } from './Icon';
 import { SubmitButton } from './SubmitButton';
+import { WebPickerInput } from './WebPickerInput';
 
 /**
  * С какого времени открываются часы, пока время не выбрано.
@@ -53,7 +53,7 @@ export function TimeField({
 }): ReactElement {
   const { m, locale } = useLocale();
   const [open, setOpen] = useState(false);
-  const webInput = useRef<HTMLInputElement | null>(null);
+  const [focused, setFocused] = useState(false);
 
   const selected = toPickerDate(isClockTime(value) ? value : PICKER_START);
 
@@ -64,49 +64,50 @@ export function TimeField({
     onChange(toClock(date));
   };
 
-  const openPicker = (): void => {
-    if (Platform.OS !== 'web') {
-      setOpen(true);
-      return;
-    }
-    openWebPicker(webInput.current);
-  };
+  const content = (
+    <>
+      <Text style={[styles.value, value === '' ? styles.placeholder : null]} numberOfLines={1}>
+        {value === '' ? (emptyText ?? placeholder) : value}
+      </Text>
+      <Icon name="shift" size={18} color={colors.textMuted} />
+    </>
+  );
 
   return (
     <>
       <View style={styles.control}>
-        <Pressable
-          onPress={openPicker}
-          accessibilityRole="button"
-          accessibilityLabel={value === '' ? placeholder : `${placeholder}: ${value}`}
-          style={({ pressed }) => [styles.field, pressed ? styles.pressed : null]}
-        >
-          <Text style={[styles.value, value === '' ? styles.placeholder : null]} numberOfLines={1}>
-            {value === '' ? (emptyText ?? placeholder) : value}
-          </Text>
-          <Icon name="shift" size={18} color={colors.textMuted} />
-        </Pressable>
-
-        {Platform.OS === 'web' && (
-          <input
-            ref={webInput}
-            type="time"
-            value={value}
-            tabIndex={-1}
-            aria-hidden
-            onChange={(event) => {
-              // Пустое значение — «очистить» в часах браузера: время в этой
-              // форме обязательно, стирать его поле не должно. Секунды, если
-              // браузер их добавит, отрезаются: сервер ждёт ровно `ЧЧ:ММ`.
-              const next = event.target.value.slice(0, 5);
-              if (isClockTime(next)) onChange(next);
+        {Platform.OS === 'web' ? (
+          <View style={styles.field}>
+            {content}
+            <WebPickerInput
+              type="time"
+              value={value}
+              label={placeholder}
+              onFocusChange={setFocused}
+              onChange={(picked) => {
+                // Пустое значение — «очистить» в часах браузера: время в этой
+                // форме обязательно, стирать его поле не должно. Секунды, если
+                // браузер их добавит, отрезаются: сервер ждёт ровно `ЧЧ:ММ`.
+                const next = picked.slice(0, 5);
+                if (isClockTime(next)) onChange(next);
+              }}
+            />
+          </View>
+        ) : (
+          <Pressable
+            onPress={() => {
+              setOpen(true);
             }}
-            style={webPickerAnchor}
-          />
+            accessibilityRole="button"
+            accessibilityLabel={value === '' ? placeholder : `${placeholder}: ${value}`}
+            style={({ pressed }) => [styles.field, pressed ? styles.pressed : null]}
+          >
+            {content}
+          </Pressable>
         )}
 
         {/* Рамка — слоем поверх, как у `DateField`: высота поля не съедается. */}
-        <View style={[styles.frame, invalid ? styles.invalid : null]} />
+        <View style={[styles.frame, focused ? styles.focused : null, invalid ? styles.invalid : null]} />
       </View>
 
       {open && Platform.OS === 'android' && (
@@ -176,6 +177,9 @@ const styles = StyleSheet.create({
     borderWidth: hairline,
     borderColor: colors.border,
     pointerEvents: 'none',
+  },
+  focused: {
+    borderColor: colors.accent,
   },
   invalid: {
     borderColor: colors.danger,

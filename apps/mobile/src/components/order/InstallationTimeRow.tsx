@@ -5,7 +5,7 @@ import {
   installSlotInputValue,
   parseInstallSlotInput,
 } from '@curtain-crm/shared';
-import { useRef, useState, type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useNeedsShift } from '../ShiftRequiredBanner';
@@ -15,9 +15,9 @@ import { trpc } from '../../lib/trpc';
 import { colors, fonts, hairline, opacity, radius, sizes, spacing, typography } from '../../theme';
 
 import { BottomSheet } from '../BottomSheet';
-import { openWebPicker, webPickerAnchor } from '../DateField';
 import { Icon, type IconName } from '../Icon';
 import { SubmitButton } from '../SubmitButton';
+import { WebPickerInput } from '../WebPickerInput';
 
 /** «15.10 в 10:30» на языке приложения. */
 export function useInstallSlotLabel(): (at: Date) => string {
@@ -265,12 +265,9 @@ export function InstallationTimeRow({
 /**
  * Поле даты или времени для браузера: наш вид, системный выбор.
  *
- * Поле браузера под ним невидимо и служит только якорем: `showPicker()`
- * открывает его календарь или часы, а показывает значение наш текст —
- * «26.10.2026» и «05:14», в 24 часа, как в строке над шторкой.
- *
- * Открытие и якорь — общие с `DateField`: своя копия того же кода уже
- * однажды разошлась с ним.
+ * Поле браузера лежит поверх и невидимо (`WebPickerInput`, общее с `DateField`),
+ * а значение показывает наш текст — «26.10.2026» и «05:14», в 24 часа, как в
+ * строке над шторкой.
  */
 function WebPickerField({
   type,
@@ -287,35 +284,26 @@ function WebPickerField({
   readonly label: string;
   readonly onChange: (value: string) => void;
 }): ReactElement {
-  const input = useRef<HTMLInputElement | null>(null);
+  const [focused, setFocused] = useState(false);
 
   return (
-    <View style={styles.webField}>
-      <Pressable
-        onPress={() => {
-          openWebPicker(input.current);
-        }}
-        accessibilityRole="button"
-        accessibilityLabel={`${label}: ${shown}`}
-        style={({ pressed }) => [styles.webFieldPress, pressed ? styles.pressed : null]}
-      >
+    <View style={[styles.webField, focused ? styles.webFieldFocused : null]}>
+      <View style={styles.webFieldPress}>
         <Text style={styles.webFieldText} numberOfLines={1}>
           {shown}
         </Text>
         <Icon name={icon} size={18} color={colors.textMuted} />
-      </Pressable>
-      <input
-        ref={input}
+      </View>
+      <WebPickerInput
         type={type}
         value={value}
-        tabIndex={-1}
-        aria-hidden
-        onChange={(event) => {
+        label={label}
+        onFocusChange={setFocused}
+        onChange={(next) => {
           // Пустое значение — «очистить» в календаре браузера: время у установки
           // убирает отдельная кнопка, поле его не стирает.
-          if (event.target.value !== '') onChange(event.target.value);
+          if (next !== '') onChange(next);
         }}
-        style={webPickerAnchor}
       />
     </View>
   );
@@ -382,6 +370,9 @@ const styles = StyleSheet.create({
     borderWidth: hairline,
     borderColor: colors.border,
     backgroundColor: colors.surface,
+  },
+  webFieldFocused: {
+    borderColor: colors.accent,
   },
   webFieldPress: {
     flex: 1,
