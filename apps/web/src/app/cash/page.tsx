@@ -243,7 +243,11 @@ export default function CashPage(): ReactElement {
             rowKey={(row) => row.userId}
             emptyMessage="Все наличные сданы"
             columns={[
-              { key: 'who', header: 'Кто', render: (row) => row.fullName },
+              {
+                key: 'who',
+                header: 'Кто',
+                render: (row) => (row.isActive ? row.fullName : `${row.fullName} (уволен)`),
+              },
               {
                 key: 'amount',
                 header: 'На руках',

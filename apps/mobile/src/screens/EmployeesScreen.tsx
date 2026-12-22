@@ -2,6 +2,7 @@ import {
   DEPARTMENT_LABELS,
   DEPARTMENTS,
   formatPhone,
+  parseMoney,
   ROLE_LABELS,
   SEWER_CATEGORY_LABELS,
   ROLES,
@@ -48,7 +49,7 @@ import { colors, fonts, hairline, opacity, radius, sizes, spacing, typography } 
  * в панели, где директор сидит один.
  */
 export function EmployeesScreen(): ReactElement {
-  const { t, m, locale } = useLocale();
+  const { t, m, money, locale } = useLocale();
   const utils = trpc.useUtils();
   const insets = useSafeAreaInsets();
 
@@ -211,6 +212,40 @@ export function EmployeesScreen(): ReactElement {
     },
     onError: fail(m('emp.changeError')),
   });
+
+  /**
+   * Перед увольнением — проверка несданных наличных: после него сотрудник
+   * в систему не войдёт и сдать их сам уже не сможет.
+   */
+  const toggleActive = async (person: {
+    readonly id: number;
+    readonly fullName: string;
+    readonly isActive: boolean;
+  }): Promise<void> => {
+    const apply = (): void => {
+      setActive.mutate({ id: person.id, isActive: !person.isActive });
+    };
+    if (!person.isActive) {
+      apply();
+      return;
+    }
+    const held = await utils.payments.onHands.fetch(undefined, { staleTime: 0 }).then(
+      (data) => parseMoney(data.byUser.find((row) => row.userId === person.id)?.onHands ?? '0'),
+      () => null,
+    );
+    if (held === 0) {
+      apply();
+      return;
+    }
+    Alert.alert(
+      person.fullName,
+      held === null ? m('emp.cashUnknown') : m('emp.cashOnHands', { sum: money(held) }),
+      [
+        { text: m('common.cancel'), style: 'cancel' },
+        { text: m('emp.disable'), style: 'destructive', onPress: apply },
+      ],
+    );
+  };
 
   const grantRole = trpc.users.grantRole.useMutation({
     async onSuccess() {
@@ -520,7 +555,7 @@ export function EmployeesScreen(): ReactElement {
                     <View style={styles.actions}>
                       <Pressable
                         onPress={() => {
-                          setActive.mutate({ id: person.id, isActive: !person.isActive });
+                          void toggleActive(person);
                         }}
                         disabled={setActive.isPending}
                         accessibilityRole="button"

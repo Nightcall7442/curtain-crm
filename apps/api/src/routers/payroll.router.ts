@@ -791,9 +791,14 @@ export const payrollRouter = router({
     )
     .mutation(async ({ ctx, input }) =>
       ctx.db.transaction(async (tx) => {
-        const record = await tx.query.payrollRecords.findFirst({
-          where: eq(payrollRecords.id, input.id),
-        });
+        // Блокировка обязательна: без неё двойное нажатие прочитало бы «не
+        // выплачено» дважды и записало две выплаты.
+        const [record] = await tx
+          .select()
+          .from(payrollRecords)
+          .where(eq(payrollRecords.id, input.id))
+          .for('update')
+          .limit(1);
 
         if (record === undefined) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Расчёт не найден' });

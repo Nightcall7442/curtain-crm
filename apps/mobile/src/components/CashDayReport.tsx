@@ -226,7 +226,7 @@ export function CashDayReport(): ReactElement {
           byUser.map((row) => (
             <Line
               key={row.userId}
-              label={row.fullName}
+              label={row.isActive ? row.fullName : m('emp.firedMark', { name: row.fullName })}
               value={money(parseMoney(row.onHands))}
             />
           ))

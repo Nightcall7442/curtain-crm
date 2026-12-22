@@ -1,6 +1,7 @@
 import { orders, userRoles, type DbExecutor } from '@curtain-crm/db';
 import {
   isManagement,
+  OrderStatus,
   moneyToDecimalString,
   parseMoney,
   MANAGEMENT_ROLES,
@@ -99,6 +100,11 @@ export const paymentsRouter = router({
             code: 'FORBIDDEN',
             message: 'Принять оплату может продавец, установщик заказа или руководство',
           });
+        }
+
+        // После отмены и возврата остаток снова положительный — но платить уже не за что.
+        if (order.status === OrderStatus.CANCELLED) {
+          throw new TRPCError({ code: 'CONFLICT', message: 'Заказ отменён — принять оплату нельзя' });
         }
 
         const amount = parseMoney(input.amount);

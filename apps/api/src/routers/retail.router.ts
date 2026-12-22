@@ -486,6 +486,12 @@ export const retailRouter = router({
           message: 'Укажите филиал: у вас не задан основной филиал',
         });
       }
+      if (!isManagement(ctx.user.roles) && !ctx.user.branchIds.includes(branchId)) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Нельзя продавать в филиале, к которому вы не привязаны',
+        });
+      }
 
       return ctx.db.transaction(async (tx) => {
         const codes = [...new Set(input.lines.map((line) => line.code.trim().toLowerCase()))];

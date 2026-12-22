@@ -1,6 +1,8 @@
 'use client';
 
 import {
+  formatMoney,
+  parseMoney,
   Role,
   ROLE_LABELS_RU,
   ROLES,
@@ -129,6 +131,28 @@ export function EmployeeActions({
   const grant = trpc.users.grantRole.useMutation({ onSuccess: refresh });
   const revoke = trpc.users.revokeRole.useMutation({ onSuccess: refresh });
   const setActive = trpc.users.setActive.useMutation({ onSuccess: refresh });
+
+  /**
+   * Перед увольнением — проверка несданных наличных: после него сотрудник
+   * в систему не войдёт и сдать их сам уже не сможет.
+   */
+  const toggleActive = async (): Promise<void> => {
+    if (employee.isActive) {
+      const held = await utils.payments.onHands.fetch(undefined, { staleTime: 0 }).then(
+        (data) => data.byUser.find((row) => row.userId === employee.id)?.onHands ?? '0',
+        () => null,
+      );
+      const warning =
+        held === null
+          ? 'Не удалось проверить, есть ли у сотрудника несданные наличные.'
+          : parseMoney(held) > 0
+            ? `На руках несданные наличные: ${formatMoney(parseMoney(held))}. После увольнения сдать их сам сотрудник не сможет.`
+            : null;
+      if (warning !== null && !window.confirm(`${employee.fullName}. ${warning} Всё равно уволить?`)) return;
+    }
+    setActive.mutate({ id: employee.id, isActive: !employee.isActive });
+  };
+
   const resetPassword = trpc.users.resetPassword.useMutation({
     onSuccess() {
       setPasswordOpen(false);
@@ -201,7 +225,7 @@ export function EmployeeActions({
             disabled={setActive.isPending || (isSelf && employee.isActive)}
             tone={employee.isActive ? 'danger' : 'positive'}
             onClick={() => {
-              setActive.mutate({ id: employee.id, isActive: !employee.isActive });
+              void toggleActive();
             }}
           >
             {employee.isActive ? (

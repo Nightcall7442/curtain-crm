@@ -2287,6 +2287,74 @@ async function run(db: Database): Promise<void> {
     `${String(await statusOf(photoDebt.id))}: ${String(settleNote?.comment)}`,
   );
 
+  // Отменённый заказ денег не принимает, хотя остаток у него положительный.
+  const cancelledDebt = await makeDebtOrder('отменён', OrderStatus.SEWING_IN_PROGRESS, '300000.00', '0');
+  await caller.orders.cancel({ id: cancelledDebt.id, reason: 'Клиент передумал' });
+  await expectRejectedWith(
+    'оплата: по отменённому заказу не принимается',
+    () => caller.payments.acceptForOrder({ id: cancelledDebt.id, amount: 1000, method: PaymentMethod.CASH }),
+    (message) => message === 'Заказ отменён — принять оплату нельзя',
+  );
+
+  // Чек по кодам — только в своём филиале, как и обычный чек витрины.
+  await expectRejectedWith(
+    'витрина: чек по кодам в чужом филиале отбивается',
+    () =>
+      createCallerFactory(appRouter)({
+        db,
+        user: { ...sellerActor, branchIds: [] },
+        requestId: 'smoke',
+        ipAddress: null,
+        userAgent: null,
+        locale: 'ru',
+      }).retail.sellByCodes({ branchId: cancelledDebt.branchId, lines: [{ code: `${PREFIX} нет`, quantity: 1 }] }),
+    (message) => message === 'Нельзя продавать в филиале, к которому вы не привязаны',
+  );
+
+  // Уволенный с несданными наличными остаётся в списке «на руках».
+  await db.update(users).set({ isActive: false }).where(eq(users.id, installer.id));
+  const firedHolder = (await caller.payments.onHands()).byUser.find((row) => row.userId === installer.id);
+  await db.update(users).set({ isActive: true }).where(eq(users.id, installer.id));
+  check(
+    'касса: наличные уволенного видны в «на руках»',
+    firedHolder?.isActive === false && parseMoney(firedHolder.onHands) >= 30000000,
+    JSON.stringify(firedHolder),
+  );
+
+  // Двойное нажатие «Выплатить»: выплата одна, вторая отбита.
+  const [raceRecord] = await db
+    .insert(payrollRecords)
+    .values({
+      userId: sewer.id,
+      role: Role.SEWER,
+      periodYear: 2021,
+      periodMonth: 1,
+      calculatedAmount: '100000.00',
+      schemeSnapshot: {
+        schemeId: 0,
+        role: Role.SEWER,
+        type: 'fixed',
+        baseAmount: '100000.00',
+        rate: null,
+        kpiTarget: null,
+        commissionPercent: null,
+        effectiveFrom: '2021-01-01',
+        inputs: { workedHours: 0, completedOrders: 0, completedOrdersAmount: '0.00' },
+      },
+    })
+    .returning({ id: payrollRecords.id });
+  const raceId = raceRecord?.id ?? 0;
+  const race = await Promise.allSettled([
+    caller.payroll.markPaid({ id: raceId }),
+    caller.payroll.markPaid({ id: raceId }),
+  ]);
+  const racePayouts = await db.select({ id: payments.id }).from(payments).where(eq(payments.payrollRecordId, raceId));
+  check(
+    'зарплата: две одновременные выплаты — проходит одна',
+    race.filter((result) => result.status === 'fulfilled').length === 1 && racePayouts.length === 1,
+    `${race.map((result) => result.status).join()}, проводок ${racePayouts.length.toString()}`,
+  );
+
   // Снижение цены до оплаченного закрывает ждущий оплаты заказ — и только его.
   const priceDebt = await makeDebtOrder('цена', OrderStatus.INSTALLATION_DONE, '500000.00', '200000');
   const priceSewing = await makeDebtOrder('цена в пошиве', OrderStatus.SEWING_IN_PROGRESS, '500000.00', '200000');
