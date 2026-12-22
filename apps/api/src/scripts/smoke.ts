@@ -1291,6 +1291,9 @@ async function run(db: Database): Promise<void> {
       // только отдельная запись (см. ниже), так что здесь их ноль.
       cash.terminalChecks === 0 &&
       cash.out.refunds === parseMoney('50000') &&
+      // Возврат стоит у своего способа: из выручки карты наличный не вычитается.
+      cash.refundsByMethod.cash === parseMoney('50000') &&
+      cash.refundsByMethod.card === 0 &&
       cash.collected === parseMoney('400000'),
     `итого ${moneyToDecimalString(cash.total)}, чеков ${cash.terminalChecks.toString()}, возвратов ${moneyToDecimalString(cash.out.refunds)}`,
   );

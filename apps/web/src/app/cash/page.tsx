@@ -119,7 +119,7 @@ export default function CashPage(): ReactElement {
         Накопленные остатки — отдельной полосой: касса и счёт живут дольше
         одного дня. Карта, QR и Click — каждый своей плиткой, а не одной
         суммой «на счёте»: владелец сверяет их с разными выписками. Крупно
-        у них выручка выбранного дня — её владелец сверяет каждый вечер, —
+        у них выручка выбранного дня, уже без возвратов, — её владелец сверяет каждый вечер, —
         а накопленный остаток на счёте ушёл в подпись. Зарплата
         стоит рядом и из кассы не вычитается — владелец попросил вести
         выплаты отдельно от кассы.
@@ -140,11 +140,11 @@ export default function CashPage(): ReactElement {
           <StatCard
             key={method}
             label={PAYMENT_METHOD_LABELS_RU[method]}
-            value={formatMoney(data?.byMethod[method] ?? 0)}
+            value={formatMoney((data?.byMethod[method] ?? 0) - (data?.refundsByMethod[method] ?? 0))}
             caption={
               data === undefined
                 ? 'Выручка за день'
-                : `Выручка за день · на счёте всего ${formatMoney(data.balance.cashless[method])}`
+                : `Выручка за день${data.refundsByMethod[method] > 0 ? ` (возвраты −${formatMoney(data.refundsByMethod[method])})` : ''} · на счёте всего ${formatMoney(data.balance.cashless[method])}`
             }
           />
         ))}
