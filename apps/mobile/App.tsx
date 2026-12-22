@@ -349,6 +349,13 @@ function AuthGate({ children }: { readonly children: React.ReactNode }): ReactEl
   const { m } = useLocale();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isRestoring, setIsRestoring] = useState(true);
+  const [restoreFailed, setRestoreFailed] = useState(false);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const retryRestore = useCallback(() => {
+    setIsRestoring(true);
+    setRestoreFailed(false);
+    setRestoreAttempt((attempt) => attempt + 1);
+  }, []);
 
   const utils = trpc.useUtils();
   const queryClient = useQueryClient();
@@ -478,13 +485,13 @@ function AuthGate({ children }: { readonly children: React.ReactNode }): ReactEl
          * где сеть ещё не поднялась, запрос падал — и его выкидывало на экран
          * входа, причём безвозвратно, потому что refresh-токен уже удалён.
          *
-         * Сетевая ошибка не говорит ничего о том, жива ли сессия. Экран входа
-         * при обрыве связи сотрудник всё равно увидит — профиль не загрузился,
-         * — но токены останутся на месте, и следующий запуск при живой сети
-         * восстановит сессию сам. Если же сессия действительно отозвана,
-         * сервер ответит 401, и выход произойдёт штатно.
+         * Сетевая ошибка не говорит ничего о том, жива ли сессия. При обрыве
+         * связи сотрудник видит «Нет связи» с кнопкой повтора, а не форму
+         * входа: форма читалась как «меня выкинуло». Если же сессия
+         * действительно отозвана, сервер ответит 401, и выход произойдёт штатно.
          */
         if (isUnauthorized(error)) await tokenStorage.clear();
+        else if (!cancelled) setRestoreFailed(true);
       } finally {
         if (!cancelled) setIsRestoring(false);
       }
@@ -495,7 +502,16 @@ function AuthGate({ children }: { readonly children: React.ReactNode }): ReactEl
     return () => {
       cancelled = true;
     };
-  }, [utils]);
+  }, [utils, restoreAttempt]);
+
+  // Связь вернулась, пока открыт экран «Нет связи», — повторяем сами.
+  useEffect(() => {
+    if (!restoreFailed || Platform.OS !== 'web') return;
+    window.addEventListener('online', retryRestore);
+    return () => {
+      window.removeEventListener('online', retryRestore);
+    };
+  }, [restoreFailed, retryRestore]);
 
   /** Протухшая сессия — возвращаем на экран входа. */
   useEffect(() => {
@@ -611,6 +627,8 @@ function AuthGate({ children }: { readonly children: React.ReactNode }): ReactEl
     () => ({
       user,
       isRestoring,
+      restoreFailed,
+      retryRestore,
       signIn,
       signOut,
       switchAccount,
@@ -622,6 +640,8 @@ function AuthGate({ children }: { readonly children: React.ReactNode }): ReactEl
     [
       user,
       isRestoring,
+      restoreFailed,
+      retryRestore,
       signIn,
       signOut,
       switchAccount,

@@ -15,12 +15,42 @@ const CACHE = 'design-house-app-v1';
 /** Файлы бандла: имя содержит хеш содержимого, поэтому устаревших не бывает. */
 const isBuildAsset = (path) => path.startsWith('/app/_expo/') || path.startsWith('/app/assets/');
 
+/**
+ * Кладёт в кеш стартовую страницу вместе с её бандлом.
+ *
+ * Только парой. При первом открытии бандл загружался раньше, чем появлялся
+ * worker, в кеш не попадал, и без сети страница открывалась пустой. А после
+ * выкладки в кеше оставалась страница от дня установки. Сначала бандл, потом
+ * страница: обрыв посередине оставляет прежнюю рабочую пару. Бандлы прошлых
+ * версий убираются — по три мегабайта каждый.
+ */
+const saveShell = async (response) => {
+  if (!response.ok || response.redirected) return;
+  const html = await response.clone().text();
+  const bundles = [...html.matchAll(/(?:src|href)="(\/app\/_expo\/[^"]+)"/g)].map((match) => match[1]);
+  if (bundles.length === 0) return;
+
+  const cache = await caches.open(CACHE);
+  let isNewVersion = false;
+  for (const path of bundles) {
+    if ((await cache.match(path)) !== undefined) continue;
+    await cache.add(path);
+    isNewVersion = true;
+  }
+  await cache.put('/app/', response);
+
+  // Версия та же — не чистим: части, догруженные по требованию (сканер), в странице не названы.
+  if (!isNewVersion) return;
+  for (const request of await cache.keys()) {
+    const { pathname } = new URL(request.url);
+    if (pathname.startsWith('/app/_expo/') && !bundles.includes(pathname)) await cache.delete(request);
+  }
+};
+
 self.addEventListener('install', (event) => {
-  // Стартовая страница кладётся сразу: без неё офлайн-открытие упрётся в пустоту.
   event.waitUntil(
-    caches
-      .open(CACHE)
-      .then((cache) => cache.add('/app/'))
+    fetch('/app/', { cache: 'no-cache' })
+      .then(saveShell)
       .then(() => self.skipWaiting()),
   );
 });
@@ -44,7 +74,13 @@ self.addEventListener('fetch', (event) => {
   // Переход на страницу: сначала сеть — свежая версия приложения после
   // выкладки важнее мгновенного открытия. Нет сети — отдаём сохранённую.
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).catch(() => caches.match('/app/').then((hit) => hit ?? Response.error())));
+    const fromNetwork = fetch(request);
+    if (url.pathname === '/app/' || url.pathname === '/app') {
+      // Копия снимается раньше, чем ответ уйдёт странице: прочитанное тело не скопировать.
+      const copy = fromNetwork.then((response) => response.clone());
+      event.waitUntil(copy.then(saveShell).catch(() => undefined));
+    }
+    event.respondWith(fromNetwork.catch(() => caches.match('/app/').then((hit) => hit ?? Response.error())));
     return;
   }
 

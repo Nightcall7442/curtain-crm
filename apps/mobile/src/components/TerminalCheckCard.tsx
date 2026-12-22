@@ -7,7 +7,7 @@ import {
   TERMINAL_PAY_TYPES,
   type TerminalPayType,
 } from '@curtain-crm/shared';
-import * as ImagePicker from 'expo-image-picker';
+import * as ImagePicker from '../lib/imagePicker';
 import { useState, type ReactElement } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 

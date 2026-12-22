@@ -34,6 +34,7 @@ import { TerminalChecksScreen } from '../screens/TerminalChecksScreen';
 import { colors, typography } from '../theme';
 import type { RootStackParamList } from '../types';
 
+import { ErrorState } from '../components/Card';
 import { TabNavigator } from './TabNavigator';
 import { useLocale } from '../hooks/useLocale';
 
@@ -47,13 +48,21 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
  * авторизованную часть, а после входа — назад на экран входа.
  */
 export function RootNavigator(): ReactElement {
-  const { user, isRestoring } = useAuth();
+  const { user, isRestoring, restoreFailed, retryRestore } = useAuth();
   const { m, locale } = useLocale();
 
   if (isRestoring) {
     return (
       <View style={styles.splash}>
         <ActivityIndicator size="large" color={colors.accent} />
+      </View>
+    );
+  }
+
+  if (user === null && restoreFailed) {
+    return (
+      <View style={styles.splash}>
+        <ErrorState message={m('auth.offline')} hint={m('auth.offlineHint')} onRetry={retryRestore} />
       </View>
     );
   }

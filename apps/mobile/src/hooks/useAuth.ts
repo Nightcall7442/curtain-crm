@@ -23,6 +23,9 @@ export interface AuthState {
   readonly user: AuthUser | null;
   /** Идёт восстановление сессии при запуске приложения. */
   readonly isRestoring: boolean;
+  /** Вход сохранён, но проверить его не вышло: нет связи или сервер не ответил. */
+  readonly restoreFailed: boolean;
+  readonly retryRestore: () => void;
   readonly signIn: (phone: string, password: string) => Promise<void>;
   readonly signOut: () => Promise<void>;
   /**
