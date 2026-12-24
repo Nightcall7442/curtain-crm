@@ -24,6 +24,7 @@ import { TaskAssignScreen } from '../screens/TaskAssignScreen';
 import { OrderDetailScreen } from '../screens/OrderDetailScreen';
 import { OrderCreateScreen } from '../screens/OrderCreateScreen';
 import { OrderEditScreen } from '../screens/OrderEditScreen';
+import { EventsScreen } from '../screens/EventsScreen';
 import { RatingBoardScreen } from '../screens/RatingBoardScreen';
 import { RatingScreen } from '../screens/RatingScreen';
 import { SaleDetailScreen } from '../screens/SaleDetailScreen';
@@ -230,6 +231,7 @@ export function RootNavigator(): ReactElement {
         component={TerminalChecksScreen}
         options={{ title: m('nav.terminalChecks') }}
       />
+      <Stack.Screen name="Events" component={EventsScreen} options={{ title: m('nav.events') }} />
     </Stack.Navigator>
   );
 }
