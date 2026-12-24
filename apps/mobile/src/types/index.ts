@@ -37,6 +37,8 @@ export type RootStackParamList = {
   TaskDetail: { taskId: number };
   PurchasePrices: undefined;
   Employees: undefined;
+  /** Все ближайшие события — всем; на главной только три. */
+  Events: undefined;
 
   /*
     Экраны руководителя. Отдельной вкладки им не дали намеренно: нижняя

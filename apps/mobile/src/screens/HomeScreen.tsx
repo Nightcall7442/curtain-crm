@@ -19,7 +19,7 @@ import { useMemo, useState, type ReactElement } from 'react';
 import { Image, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Avatar } from '../components/Avatar';
-import { EventsBoard } from '../components/EventsBoard';
+import { EVENTS_QUERY, EventsBoard } from '../components/EventsBoard';
 import { Card, CardLink, CardTitle, Empty, ErrorState, Pill, Row, Skeleton } from '../components/Card';
 import { Icon, type IconName } from '../components/Icon';
 import { PayTypeBadge } from '../components/PayTypeBadge';
@@ -79,8 +79,8 @@ export function HomeScreen(): ReactElement {
   const orders = trpc.orders.list.useQuery({ page: 1, pageSize: 50 });
   const unread = trpc.notifications.unreadCount.useQuery();
   const rating = trpc.rating.me.useQuery({ scope: RatingScope.MONTH });
-  // Доска дней рождения внизу экрана: список коллег, у кого праздник близко.
-  const events = trpc.events.upcoming.useQuery({ withinDays: 30 });
+  // Доска внизу экрана: три ближайших события, остальные — на своём экране.
+  const events = trpc.events.upcoming.useQuery(EVENTS_QUERY);
 
   /**
    * Счётчик просроченных — отдельным запросом, а не подсчётом по списку.
@@ -484,7 +484,13 @@ export function HomeScreen(): ReactElement {
             <ErrorState />
           </Card>
         ) : (
-          <EventsBoard events={events.data ?? []} isLoading={events.isLoading} />
+          <EventsBoard
+            events={events.data ?? []}
+            isLoading={events.isLoading}
+            onShowAll={() => {
+              navigation.navigate('Events');
+            }}
+          />
         )}
       </View>
     </ScrollView>

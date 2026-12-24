@@ -23,7 +23,10 @@ import { SubmitButton } from './SubmitButton';
  * Поэтому плитки крупные и с фотографией: список фамилий никого не заставит
  * подойти и поздравить, а лицо — заставит.
  *
- * Плиток всегда три. Владелец обвёл пустое место справа от единственного
+ * На главной — три самых близких и ссылка на все: четвёртая плитка ломала
+ * ряд и вставала одна. Весь список — на экране `EventsScreen`.
+ *
+ * Меньше трёх плиток не бывает. Владелец обвёл пустое место справа от единственного
  * именинника: ряд из одной карточки выглядит поломанным. Пустые места
  * занимает «+ Мероприятие» — руководство добавляет своё событие прямо
  * оттуда, остальные видят тихую подпись «пока пусто».
@@ -35,6 +38,14 @@ import { SubmitButton } from './SubmitButton';
 
 /** Сколько плиток в ряду всегда: меньше — ряд выглядит недоделанным. */
 const SLOTS = 3;
+
+/**
+ * Запрос событий — один на главную и на полный список.
+ *
+ * Год, а не месяц: с месяцем мероприятие через 35 дней уступало бы место
+ * дню рождения через 40, и «три ближайших» были бы не ближайшими.
+ */
+export const EVENTS_QUERY = { withinDays: 365 } as const;
 
 export interface StaffEvent {
   readonly id: string;
@@ -90,9 +101,12 @@ function initials(title: string): string {
 export function EventsBoard({
   events,
   isLoading,
+  onShowAll,
 }: {
   readonly events: readonly StaffEvent[];
   readonly isLoading: boolean;
+  /** Задан — показываются три ближайших и ссылка на все; нет — весь список. */
+  readonly onShowAll?: () => void;
 }): ReactElement {
   const { m } = useLocale();
   const isManager = useIsManagement();
@@ -173,7 +187,8 @@ export function EventsBoard({
   };
 
   /* Ряд всегда из трёх мест: события слева, пустые места — справа. */
-  const blanks = Math.max(0, SLOTS - events.length);
+  const shown = onShowAll === undefined ? events : events.slice(0, SLOTS);
+  const blanks = Math.max(0, SLOTS - shown.length);
 
   return (
     <Card>
@@ -220,7 +235,7 @@ export function EventsBoard({
         </View>
       ) : (
         <View style={styles.row} onLayout={onRowLayout}>
-          {events.map((item) => {
+          {shown.map((item) => {
             const isSoon = item.daysUntil === 0;
             const highlight = isSoon;
 
@@ -311,7 +326,11 @@ export function EventsBoard({
         </View>
       )}
 
-      <Text style={styles.footnote}>{m('birthday.horizon')}</Text>
+      {onShowAll !== undefined && (
+        <View style={styles.showAll}>
+          <CardLink label={m('events.all')} onPress={onShowAll} />
+        </View>
+      )}
 
       <BottomSheet
         visible={open}
@@ -383,8 +402,7 @@ const styles = StyleSheet.create({
   /*
     Плитки делят ширину ряда на три равные доли (см. `onRowLayout`), а не
     растут от минимальной ширины: та не помещалась втроём на узком экране.
-    Четвёртая и дальше (мероприятие рядом с именинниками) переносятся вниз
-    той же шириной.
+    В полном списке четвёртая и дальше переносятся вниз той же шириной.
   */
   row: {
     flexDirection: 'row',
@@ -529,10 +547,9 @@ const styles = StyleSheet.create({
     height: 140,
     borderRadius: radius.md,
   },
-  footnote: {
-    ...typography.caption,
-    color: colors.textMuted,
-    marginTop: spacing.sm,
+  showAll: {
+    alignItems: 'center',
+    marginTop: spacing.xs,
   },
   /*
     Заглушка плитки: каждая «строка» — той же высоты и с тем же отступом,
