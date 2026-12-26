@@ -639,32 +639,6 @@
     );
   }
 
-  /**
-   * ТВ «всё сразу»: у работающих кольцо статуса медленно «дышит» — с трёх
-   * метров видно, кто за машинкой, раньше, чем прочитано имя. Медленно и без
-   * мигания: табло висит в цеху весь день.
-   */
-  @keyframes wall-breathe {
-    0%,
-    100% {
-      opacity: 1;
-    }
-    50% {
-      opacity: 0.45;
-    }
-  }
-
-  /* Прозрачность, а не тень: тень перерисовывала плитки каждый кадр, и слабый браузер ТВ не успевал. */
-  .wall-breathe {
-    animation: wall-breathe 3.2s ease-in-out infinite;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .wall-breathe {
-      animation: none;
-    }
-  }
-
   .section-title {
     @apply flex items-center gap-2 text-subhead font-semibold tracking-[-0.01em] text-primary;
   }
@@ -984,39 +958,44 @@
   }
 
   /*
-    Табло на стене: те же карточки со светом, но без размытия под ними.
-    Размытие каждый кадр пересчитывает видеочип, а у телевизора он слабый;
-    с нескольких метров его не видно.
+    Табло на стене: ровный тёмный фон, белый и серый текст. Цвета два:
+    зелёный — работает, красный — просрочено. Своя палитра, а не токены
+    темы: экран одинаковый, какую бы тему ни выбрали в панели. Стороны
+    выписаны по одной — браузеры ТВ 2020–2021 годов не знают `inset`.
   */
-  .tv-wall .surface-card {
-    background-color: rgb(var(--surface-panel) / 0.8);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+  .tv-wall {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    overflow: hidden;
+    background-color: #121514;
+    color: #f3f5f4;
   }
 
-  /*
-    Браузеры ТВ 2020–2021 годов (Chrome 76–79) не знают `inset` и `gap` во
-    flex: слои остались бы без размеров, а подписи слиплись. Там же, где
-    `inset` есть, это правило не действует. Классы свои, а не утилиты
-    Tailwind: их имена в этом файле он размножает на все варианты.
-  */
-  @supports not (inset: 0) {
-    .tv-wall,
-    .tv-wall .surface-card::before,
-    .tv-wall .wall-fill {
-      top: 0;
-      right: 0;
-      bottom: 0;
-      left: 0;
-    }
+  .tv-ink {
+    color: #f3f5f4;
+  }
 
-    .tv-wall .wall-row > * + * {
-      margin-left: 12px;
-    }
+  .tv-second {
+    color: #a2aaa6;
+  }
 
-    .tv-wall .wall-col > * + * {
-      margin-top: 20px;
-    }
+  .tv-late {
+    color: #f2707a;
+  }
+
+  .tv-line {
+    border-color: #3a403d;
+  }
+
+  .tv-blank {
+    background-color: #252a28;
+  }
+
+  .tv-working {
+    background-color: #35b27c;
   }
 
   /* Акцентная карточка — сплошной неоновый градиент, как «Growth points». */

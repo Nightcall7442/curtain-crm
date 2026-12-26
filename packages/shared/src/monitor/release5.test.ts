@@ -5,7 +5,7 @@ import { CorniceStatus } from '../enums/corniceStatus.enum';
 import { OrderStatus } from '../enums/orderStatus.enum';
 import { BOARD_PHOTO_KIND_LABELS, boardPhotoKindOf } from './boardPhoto';
 import { corniceQueueStatusOf, qcQueueStatusOf, QC_QUEUE_ORDER_STATUSES } from './queues';
-import { fitTileGrid, WALL_LANE_LABELS, WALL_TILE_MAX, wallLaneOf } from './wallLayout';
+import { WALL_LANE_LABELS, wallLaneOf } from './wallLayout';
 import { wallSectionOf } from './wallSections';
 
 describe('фото табло по статусу', () => {
@@ -35,28 +35,6 @@ describe('полосы статусов на ТВ', () => {
   it('у каждого статуса своя полоса, не на смене — одна общая', () => {
     expect(LIVE_STATUSES.map(wallLaneOf)).toEqual(['trip', 'break', 'working', 'idle', 'off', 'off', 'off']);
     expect(WALL_LANE_LABELS.ru.off).toBe('Не на смене');
-  });
-});
-
-describe('fitTileGrid', () => {
-  const area = { width: 380, height: 370, gap: 10 };
-
-  it('все люди помещаются, ряды отличаются не больше чем на одного', () => {
-    for (const box of [area, { width: 1300, height: 370, gap: 10 }]) {
-      for (let count = 1; count <= 40; count += 1) {
-        const { width, height, rows } = fitTileGrid(count, box);
-        const cols = Math.max(...rows);
-        expect(rows.reduce((sum, value) => sum + value, 0)).toBe(count);
-        expect(cols - Math.min(...rows)).toBeLessThanOrEqual(1);
-        expect(cols * width + (cols - 1) * box.gap).toBeLessThanOrEqual(box.width);
-        expect(rows.length * height + (rows.length - 1) * box.gap).toBeLessThanOrEqual(box.height);
-      }
-    }
-  });
-
-  it('один человек — плитка не больше предела; никого — рядов нет', () => {
-    expect(fitTileGrid(1, { ...area, width: 3000, height: 2000 }).width).toBe(WALL_TILE_MAX);
-    expect(fitTileGrid(0, area).rows).toEqual([]);
   });
 });
 
