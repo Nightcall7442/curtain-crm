@@ -13,6 +13,7 @@ import {
   QueueStatus,
   shortName,
   sortPeople,
+  WALL_LANE_LABELS,
   WALL_LANES,
   WALL_SECTION_LABELS,
   WALL_SECTIONS,
@@ -48,7 +49,8 @@ import { TV_TEXT, type TvText } from './tvLabels';
  *
  * Сетка — четыре равные колонки и два ряда. Сверху швеи (три колонки), под
  * ними утюг, карнизчики и установщики — по одной; справа «Лучшие» с ОТК и
- * карнизы, по тем же линиям. Плитки в нижних блоках одного размера.
+ * карнизы, по тем же линиям. Кто не на смене — тонкой полосой внизу: в
+ * блоках только те, кто сейчас в цеху или на выезде. Плитки в нижних блоках одного размера.
  * Читают с нескольких метров: мельче `MIN_FONT` текст становится, только
  * когда людей столько, что имя иначе не входит в плитку.
  */
@@ -102,7 +104,7 @@ function WallCanvas({ children }: { readonly children: ReactNode }): ReactElemen
     <div ref={ref} className="absolute left-0 top-0 h-full w-full overflow-hidden">
       {scale > 0 && (
         <div
-          className="wall-col flex flex-col gap-[20px] px-[40px] py-[28px]"
+          className="wall-col flex flex-col gap-[20px] px-[40px] py-[22px]"
           style={{
             width: CANVAS_WIDTH,
             height: screen.height / scale,
@@ -301,6 +303,9 @@ function tileDetail(person: TvPerson, section: WallSection, text: TvText): strin
 /** Уже этого — только фамилия и число без единицы: иначе они закрывают лицо. */
 const COMPACT_TILE = 170;
 
+/** Ниже этого счётчик и инициалы мельче: на фото остаётся место для лица. */
+const SHORT_TILE = 150;
+
 /** Ниже этого состав заказа под номером не помещается: фото важнее. */
 const ITEMS_TILE_HEIGHT = 250;
 
@@ -326,6 +331,7 @@ function WallTile({ person, section, unit, width, height, locale, text }: {
   const work = lane === 'working' || lane === 'trip' ? person.current[0] : undefined;
   const detail = work === undefined ? tileDetail(person, section, text) : work.orderNumber;
   const overdue = work?.overdue === true;
+  const short = height < SHORT_TILE;
   const name = width < COMPACT_TILE ? (person.fullName.trim().split(/\s+/)[0] ?? person.fullName) : shortName(person.fullName);
   // Гладильщик не шьёт: «0 шт» на его фото читалось бы как «ничего не сделал».
   const showCount = section !== 'ironing' || person.counts.month > 0;
@@ -337,16 +343,20 @@ function WallTile({ person, section, unit, width, height, locale, text }: {
           name={person.fullName}
           photoUrl={person.photoUrl}
           variant="tv"
-          dimmed={lane === 'off'}
           noPhotoLabel={text.noPhoto}
-          className={cn('h-full w-full', width < COMPACT_TILE ? 'text-[15px]' : 'text-[20px]')}
+          className={cn('h-full w-full', short ? 'text-[11px]' : width < COMPACT_TILE ? 'text-[15px]' : 'text-[20px]')}
         />
         <span
           aria-hidden
           className={cn('pointer-events-none wall-fill absolute inset-0 bg-gradient-to-t to-transparent to-45%', style.tint)}
         />
         {showCount && (
-          <span className="absolute right-[8px] top-[8px] rounded-full bg-black/75 px-[10px] text-[18px] font-bold leading-[26px] tabular-nums text-white">
+          <span
+            className={cn(
+              'absolute rounded-full bg-black/75 font-bold tabular-nums text-white',
+              short ? 'right-[5px] top-[5px] px-[7px] text-[15px] leading-[20px]' : 'right-[8px] top-[8px] px-[10px] text-[18px] leading-[26px]',
+            )}
+          >
             {formatNumber(person.counts.month, 0)}
             {width >= COMPACT_TILE && <span className="ml-[4px] font-medium text-white/80">{text.unit[unit]}</span>}
           </span>
@@ -417,8 +427,10 @@ const TILE_GAP = 10;
 
 interface SectionData {
   readonly section: WallSection;
-  /** `null` — снимок ещё грузится. */
+  /** Кто на смене; `null` — снимок ещё грузится. */
   readonly people: readonly TvPerson[] | null;
+  /** Кто не на смене: стоят не в блоке, а в полосе внизу. */
+  readonly off: readonly TvPerson[];
   readonly unit: TvBoardData['unit'];
 }
 
@@ -427,12 +439,14 @@ function sectionData(section: WallSection, groups: readonly TvWallGroup[]): Sect
   const entry = groups.find((candidate) => candidate.group === SECTION_GROUP[section]);
   if (entry === undefined) return null;
   const { board } = entry;
-  if (board === null) return { section, people: null, unit: 'pieces' };
+  if (board === null) return { section, people: null, off: [], unit: 'pieces' };
   const mine = sortPeople(board.people.filter((person) => person.section === section), 'place');
+  const inLane = (lane: WallLane): TvPerson[] => mine.filter((person) => wallLaneOf(person.status) === lane);
   return {
     section,
     unit: board.unit,
-    people: WALL_LANES.flatMap((lane) => mine.filter((person) => wallLaneOf(person.status) === lane)),
+    people: WALL_LANES.filter((lane) => lane !== 'off').flatMap(inLane),
+    off: inLane('off'),
   };
 }
 
@@ -444,7 +458,7 @@ function SectionPanel({ data, fitCount, locale, text }: {
   readonly text: TvText;
 }): ReactElement {
   const [ref, area] = useSize();
-  const { section, people, unit } = data;
+  const { section, people, off, unit } = data;
   const box = { width: area.width, height: area.height, gap: TILE_GAP };
   const common = fitTileGrid(Math.max(fitCount, 1), box);
   // Плитка общая, а рядов — сколько нужно своим людям при том же числе колонок.
@@ -452,7 +466,6 @@ function SectionPanel({ data, fitCount, locale, text }: {
   const count = people?.length ?? 0;
   const rowCount = Math.ceil(count / cols);
   const rows = Array.from({ length: rowCount }, (_, row) => Math.floor(count / rowCount) + (row < count % rowCount ? 1 : 0));
-  const onShift = (people ?? []).filter((person) => wallLaneOf(person.status) !== 'off').length;
 
   return (
     <section className="surface-card flex h-full min-h-0 flex-col px-[19px] pb-[17px] pt-[14px]">
@@ -462,7 +475,7 @@ function SectionPanel({ data, fitCount, locale, text }: {
         <span aria-hidden className="flex-1" />
         {people !== null && (
           <span className="whitespace-nowrap text-[19px] font-medium text-secondary">
-            {text.onShift} {text.of(onShift, count)}
+            {text.onShift} {text.of(count, count + off.length)}
           </span>
         )}
       </h2>
@@ -470,7 +483,7 @@ function SectionPanel({ data, fitCount, locale, text }: {
         {people === null ? (
           <div className="h-full animate-pulse rounded-[15px] bg-ink/[0.04]" aria-busy="true" />
         ) : count === 0 ? (
-          <p className="grid h-full place-items-center text-center text-[20px] text-muted">{text.emptyGroup}</p>
+          <p className="grid h-full place-items-center text-center text-[20px] text-muted">{off.length > 0 ? text.nobodyOnShift : text.emptyGroup}</p>
         ) : (
           area.width > 0 && (
             <div className="flex h-full flex-col justify-center">
@@ -504,6 +517,77 @@ function SectionPanel({ data, fitCount, locale, text }: {
 }
 
 /* -------------------------------------------------------------------------- */
+/*                               Не на смене                                  */
+/* -------------------------------------------------------------------------- */
+
+/** Человек в полосе: столько занимают фото, фамилия и «Смена закрыта». */
+const OFF_WIDTH = 182;
+const OFF_PER_ROW = 8;
+/** Больше двух рядов — только фамилии: иначе полоса отнимала бы место у блоков. */
+const OFF_NAMES_FROM = OFF_PER_ROW * 2 + 1;
+const OFF_NAME_WIDTH = 145;
+const OFF_NAMES_PER_ROW = 10;
+
+/**
+ * Кто не на смене — внизу, мелко и приглушённо: видно, что про человека не
+ * забыли, но внимание остаётся на тех, кто работает. Утром, пока не
+ * отметился никто, в ней одни фамилии, а блоки над ней пустые.
+ */
+function OffShift({ people, locale, text }: {
+  readonly people: readonly TvPerson[];
+  readonly locale: Locale;
+  readonly text: TvText;
+}): ReactElement {
+  const namesOnly = people.length >= OFF_NAMES_FROM;
+  const width = namesOnly ? OFF_NAME_WIDTH : OFF_WIDTH;
+  const perRow = namesOnly ? OFF_NAMES_PER_ROW : OFF_PER_ROW;
+
+  return (
+    <section className="surface-card flex shrink-0 items-center px-[19px] py-[6px]">
+      <h2 className="w-[270px] shrink-0 whitespace-nowrap text-[21px] font-semibold text-secondary">
+        {WALL_LANE_LABELS[locale].off}
+        <span className="ml-[12px] rounded-full bg-ink/[0.07] px-[12px] text-[19px] tabular-nums">{people.length.toString()}</span>
+      </h2>
+      <ul className="grid" style={{ gridTemplateColumns: `repeat(${perRow.toString()}, ${width.toString()}px)` }}>
+        {people.map((person, index) => {
+          const name = person.fullName.trim().split(/\s+/)[0] ?? person.fullName;
+          const key = `${person.fullName}-${index.toString()}`;
+          if (namesOnly) {
+            return (
+              <li
+                key={key}
+                className="whitespace-nowrap leading-[28px] text-secondary"
+                style={{ fontSize: nameFont(name, OFF_NAME_WIDTH, MIN_FONT) }}
+              >
+                {name}
+              </li>
+            );
+          }
+          return (
+            <li key={key} className="flex h-[52px] items-center">
+              <PersonPhoto
+                name={person.fullName}
+                photoUrl={person.photoUrl}
+                variant="podium"
+                dimmed
+                noPhotoLabel={text.noPhoto}
+                className="h-[40px] w-[40px] shrink-0 rounded-full opacity-70"
+              />
+              <div className="ml-[9px] whitespace-nowrap leading-[20px]">
+                <p className="font-medium text-secondary" style={{ fontSize: nameFont(name, OFF_WIDTH - 40, MIN_FONT) }}>
+                  {name}
+                </p>
+                <p className="text-[16px] text-muted">{LIVE_STATUS_LABELS[locale][person.status]}</p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /*                             Лучшие и очереди                               */
 /* -------------------------------------------------------------------------- */
 
@@ -519,7 +603,7 @@ function Leaders({ board, locale, text }: { readonly board: TvBoardData; readonl
   const month = Number.parseInt(board.podium.month.slice(5, 7), 10);
 
   return (
-    <section className="surface-card shrink-0 px-[19px] pb-[12px] pt-[14px]">
+    <section className="surface-card shrink-0 px-[19px] pb-[9px] pt-[13px]">
       <h2 className="wall-row mb-[10px] flex items-center gap-[8px] text-[22px] font-bold text-primary">
         <Crown aria-hidden className="h-[1.1em] w-[1.1em] fill-[#f2c94c] text-[#b8860b]" />
         {/* Узбекская фраза начинается с месяца — с прописной, как и русская. */}
@@ -530,14 +614,14 @@ function Leaders({ board, locale, text }: { readonly board: TvBoardData; readonl
           const place = index + 1;
           return (
             <li key={`${entry.fullName}-${place.toString()}`} className="min-w-0 text-center leading-tight">
-              <div className="relative mx-auto h-[62px] w-[62px]">
+              <div className="relative mx-auto h-[54px] w-[54px]">
                 <PersonPhoto
                   name={entry.fullName}
                   photoUrl={entry.photoUrl}
                   variant="podium"
                   noPhotoLabel={text.noPhoto}
                   className={cn(
-                    'h-[62px] w-[62px] rounded-full border-2',
+                    'h-[54px] w-[54px] rounded-full border-2',
                     place === 1 ? 'border-[#e9c46a]' : place === 2 ? 'border-[#c9d3d8]' : 'border-[#d9945f]',
                   )}
                 />
@@ -550,7 +634,7 @@ function Leaders({ board, locale, text }: { readonly board: TvBoardData; readonl
                   {place.toString()}
                 </span>
               </div>
-              <p className="mt-[7px] truncate text-[18px] font-semibold text-primary">
+              <p className="mt-[6px] truncate text-[18px] font-semibold text-primary">
                 {entry.fullName.trim().split(/\s+/)[0] ?? entry.fullName}
               </p>
               <p className="whitespace-nowrap font-bold tabular-nums text-primary">
@@ -615,7 +699,7 @@ function QueueRow({ height, item, now, locale, text }: {
 }
 
 /** Номер, исполнитель и воздух вокруг них. */
-const QUEUE_ROW_MIN = 58;
+const QUEUE_ROW_MIN = 55;
 
 function QueueCard({ title, icon, queue, locale, text }: {
   readonly title: string;
@@ -703,6 +787,7 @@ export function TvWall({
   const sections = WALL_SECTIONS.map((section) => sectionData(section, groups)).filter((data) => data !== null);
   const top = sections.filter((data) => data.section === 'sewing');
   const bottom = sections.filter((data) => data.section !== 'sewing');
+  const off = sections.flatMap((data) => data.off);
   const bottomCount = Math.max(1, ...bottom.map((data) => data.people?.length ?? 0));
 
   return (
@@ -725,7 +810,7 @@ export function TvWall({
 
         <div className="flex min-h-0 flex-1 flex-col">
           {workshop !== null && (
-            <div className="grid min-h-0 grid-cols-4 gap-[19px]" style={{ flex: '1.14 1 0' }}>
+            <div className="grid min-h-0 grid-cols-4 gap-[19px]" style={{ flex: '1.2 1 0' }}>
               {top.map((data) => (
                 <div key={data.section} className="col-span-3 min-h-0">
                   <SectionPanel data={data} fitCount={data.people?.length ?? 0} locale={locale} text={text} />
@@ -767,6 +852,8 @@ export function TvWall({
             )}
           </div>
         </div>
+
+        {off.length > 0 && <OffShift people={off} locale={locale} text={text} />}
       </WallCanvas>
 
       {overlay}

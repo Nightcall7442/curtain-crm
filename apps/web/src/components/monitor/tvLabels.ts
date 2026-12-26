@@ -41,6 +41,7 @@ export interface TvText {
   readonly invalidTitle: string;
   readonly invalidHint: string;
   readonly emptyGroup: string;
+  readonly nobodyOnShift: string;
   readonly planTitle: string;
   readonly noPlan: string;
   readonly workstation: (number: number) => string;
@@ -94,6 +95,7 @@ export const TV_TEXT: Readonly<Record<Locale, TvText>> = {
     invalidTitle: 'Ссылка недействительна',
     invalidHint: 'Попросите новую ссылку у руководителя',
     emptyGroup: 'На табло пока никого нет',
+    nobodyOnShift: 'Сейчас никого на смене',
     planTitle: 'План месяца',
     noPlan: 'план не задан',
     workstation: (number) => `Машинка №${number.toString()}`,
@@ -149,6 +151,7 @@ export const TV_TEXT: Readonly<Record<Locale, TvText>> = {
     invalidTitle: 'Havola yaroqsiz',
     invalidHint: 'Rahbardan yangi havola so‘rang',
     emptyGroup: 'Tabloda hozircha hech kim yo‘q',
+    nobodyOnShift: 'Hozir smenada hech kim yo‘q',
     planTitle: 'Oylik reja',
     noPlan: 'reja belgilanmagan',
     workstation: (number) => `${number.toString()}-mashina`,
