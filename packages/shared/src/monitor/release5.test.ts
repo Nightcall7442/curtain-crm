@@ -87,6 +87,13 @@ describe('fitStatusLanes', () => {
     expect(widths.reduce((sum, value) => sum + value, 0) + 4 * area.laneGap).toBeLessThanOrEqual(area.width + 0.01);
   });
 
+  it('заданное число рядов: высота не ограничивает, ширина — держит', () => {
+    const fit = fitStatusLanes([6, 0, 2, 3, 4], { ...area, height: 10, rows: 2 });
+    expect(fit.rows).toBe(2);
+    expect(fit.cols).toEqual([3, 0, 1, 2, 2]);
+    expect(8 * fit.tile + 4 * area.gap + 3 * area.laneGap).toBeLessThanOrEqual(area.width + 0.01);
+  });
+
   it('две панели из спецификации: 15 швей и 8 установщиков на 1920×1080', () => {
     const panel = { width: 1300, height: 360, gap: 12, laneGap: 36, laneHeader: 27 };
     expect(fits([7, 0, 2, 4, 2], panel)).toBe(true);

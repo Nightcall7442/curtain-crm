@@ -54,6 +54,8 @@ export interface WallLanesArea {
    * «Buyurtmasiz») не обрезалась у полосы в одну плитку. В порядке `counts`.
    */
   readonly minWidths?: readonly number[];
+  /** Ровно столько рядов: высоту ряда считает сам экран, `height` не ограничивает. */
+  readonly rows?: number;
 }
 
 export interface WallLanesFit {
@@ -107,6 +109,11 @@ export function fitStatusLanes(counts: readonly number[], area: WallLanesArea): 
     }
     return low;
   };
+
+  if (area.rows !== undefined) {
+    const cols = colsFor(area.rows);
+    return { tile: Math.floor(widest(cols, WALL_TILE_MAX) * 100) / 100, rows: Math.min(area.rows, most), cols };
+  }
 
   let best: WallLanesFit = { tile: 0, rows: most, cols: colsFor(most) };
   for (let rows = 1; rows <= most; rows += 1) {
