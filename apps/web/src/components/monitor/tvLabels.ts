@@ -47,10 +47,6 @@ export interface TvText {
   readonly planPercent: (percent: number) => string;
   /* ТВ «всё сразу» */
   readonly wallTitle: string;
-  /** Как читать экран: длина шторы — доля плана. */
-  readonly legend: string;
-  /** То же, когда планов ни у кого нет: длина — доля от лучшего. */
-  readonly legendBest: string;
   readonly groupTitle: Readonly<Record<'workshop' | 'installation', string>>;
   readonly qcTitle: string;
   readonly corniceTitle: string;
@@ -103,8 +99,6 @@ export const TV_TEXT: Readonly<Record<Locale, TvText>> = {
     workstation: (number) => `Машинка №${number.toString()}`,
     planPercent: (percent) => `${percent.toString()}% плана`,
     wallTitle: 'Цех и установка',
-    legend: 'Штора до пола — план месяца выполнен',
-    legendBest: 'Чем длиннее штора, тем больше сделано за месяц',
     groupTitle: { workshop: 'Швеи', installation: 'Установщики' },
     qcTitle: 'ОТК — очередь',
     corniceTitle: 'Карнизы — очередь',
@@ -160,8 +154,6 @@ export const TV_TEXT: Readonly<Record<Locale, TvText>> = {
     workstation: (number) => `${number.toString()}-mashina`,
     planPercent: (percent) => `${percent.toString()}% reja`,
     wallTitle: 'Sex va o‘rnatish',
-    legend: 'Parda polga yetsa — oylik reja bajarildi',
-    legendBest: 'Parda qancha uzun bo‘lsa, oy davomida shuncha ko‘p ish bajarilgan',
     groupTitle: { workshop: 'Tikuvchilar', installation: 'O‘rnatuvchilar' },
     qcTitle: 'OTK — navbat',
     corniceTitle: 'Karnizlar — navbat',

@@ -1,46 +1,61 @@
 'use client';
 
 import {
+  fitTileGrid,
   formatIsoDateShort,
   isoWeekdayOf,
+  LIVE_STATUS_LABELS,
+  LiveStatus,
   MonitorGroup,
+  monthName,
   monthNameGenitive,
   QUEUE_STATUS_LABELS,
   QueueStatus,
   shortName,
+  sortPeople,
+  WALL_LANES,
+  WALL_SECTION_LABELS,
+  WALL_SECTIONS,
+  wallLaneOf,
   weekdayName,
+  WORKSHOP_TIME_ZONE,
   workshopToday,
   type Locale,
   type MonitorGroup as MonitorGroupName,
   type QueueStatus as QueueStatusName,
+  type WallLane,
+  type WallSection,
 } from '@curtain-crm/shared';
-import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
+import { Crown, PackageCheck, Ruler, Scissors, ShieldCheck, Truck, Wrench } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 
 import type { RouterOutputs } from '@/lib/trpc';
 import { cn, formatNumber } from '@/lib/utils';
 
+import { PersonPhoto } from './PersonPhoto';
 import { TV_TEXT, type TvText } from './tvLabels';
-import { TvRail } from './TvRail';
-import { tvTime, useSize, type TvBoardData } from './tvRuntime';
 
 /**
- * ТВ «всё сразу» — мастерская штор, а не панель показателей.
+ * ТВ «всё сразу».
  *
  * Заказчик (переписка 25.10): «все должны быть видны: швеи по статусам,
  * установщики по статусам; справа — контроль качества, очередь с
  * исполнителями; рядом — очередь на карнизы: номер заказа, исполнитель,
- * статус». Люди — шторы на карнизе (`TvRail`), очереди — бумажные бирки.
+ * статус». Ротации групп и листания нет: экран один, и на нём весь цех.
  *
  * Экран рисуется на холсте шириной 1920 и целиком масштабируется под
- * телевизор (`WallCanvas`): браузер ТВ с матрицей Full HD часто сообщает
- * странице 960×540, и размеры «от ширины окна» давали на каждом телевизоре
- * свою раскладку. Текста мельче 18 точек холста нет.
+ * телевизор (`WallCanvas`): 960×540, 1366×768 и 4K показывают одно и то же.
  *
- * Отступы — `margin`, а не `gap`: браузеры ТВ 2020–2021 годов (Chrome
- * 76–79) не знают его во flex.
+ * Сетка — четыре равные колонки и два ряда. Сверху швеи (три колонки), под
+ * ними утюг, карнизчики и установщики — по одной; справа «Лучшие» с ОТК и
+ * карнизы, по тем же линиям. Плитки в нижних блоках одного размера.
+ * Читают с нескольких метров: мельче `MIN_FONT` текст становится, только
+ * когда людей столько, что имя иначе не входит в плитку.
  */
 
-export type { TvBoardData } from './tvRuntime';
+/** Снимок группы: и `display.board` по ссылке, и `monitor.board` руководителя. */
+export type TvBoardData = Omit<RouterOutputs['display']['board'], 'link'>;
+type TvPerson = TvBoardData['people'][number];
 type TvQueueList = NonNullable<RouterOutputs['display']['queues']['qc']>;
 type TvQueueItem = TvQueueList['items'][number];
 
@@ -56,12 +71,50 @@ export interface TvWallGroup {
   readonly board: TvBoardData | null;
 }
 
+/** Время на ТВ — всегда ташкентское: часовой пояс самого телевизора никто не настраивал. */
+const tvTime = (at: Date | number): string =>
+  new Intl.DateTimeFormat('ru-RU', { timeZone: WORKSHOP_TIME_ZONE, hour: '2-digit', minute: '2-digit' }).format(at);
+
 function tvDate(now: number, locale: Locale): string {
   const { year, month, day } = workshopToday(new Date(now));
   const weekday = weekdayName(isoWeekdayOf(new Date(Date.UTC(year, month - 1, day))), locale).toLowerCase();
   return locale === 'uz'
     ? `${weekday}, ${day.toString()}-${monthNameGenitive(month, locale)}`
     : `${weekday}, ${day.toString()} ${monthNameGenitive(month, locale)}`;
+}
+
+/** Ширина холста: все размеры в этом файле — в его пикселях. */
+const CANVAS_WIDTH = 1920;
+/** Мельче на стене не прочесть; исключение — инициалы в маленьких кругах вместо фото. */
+const MIN_FONT = 18;
+
+/**
+ * Холст 1920 точек шириной, растянутый под экран.
+ *
+ * Высота — по пропорциям экрана, поэтому полей нет ни на 16:9, ни на
+ * мониторе 16:10. До первого замера ничего не рисуем: кадр в чужом масштабе
+ * мигнул бы при каждой плановой перезагрузке.
+ */
+function WallCanvas({ children }: { readonly children: ReactNode }): ReactElement {
+  const [ref, screen] = useSize();
+  const scale = screen.width / CANVAS_WIDTH;
+  return (
+    <div ref={ref} className="absolute left-0 top-0 h-full w-full overflow-hidden">
+      {scale > 0 && (
+        <div
+          className="wall-col flex flex-col gap-[20px] px-[40px] py-[28px]"
+          style={{
+            width: CANVAS_WIDTH,
+            height: screen.height / scale,
+            transform: `scale(${scale.toString()})`,
+            transformOrigin: '0 0',
+          }}
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Секундный такт для часов, «обновлено N с назад» и «ждёт 40 мин». */
@@ -78,54 +131,102 @@ function useNow(): number {
   return now;
 }
 
-/** Ширина холста: все размеры табло — в его пикселях. */
-const CANVAS_WIDTH = 1920;
-
-/**
- * Холст 1920 точек шириной, растянутый под экран.
- *
- * Высота — по пропорциям экрана, поэтому полей нет ни на 16:9, ни на 16:10.
- * До первого замера ничего не рисуем: кадр в чужом масштабе мигнул бы при
- * каждой плановой перезагрузке.
- */
-function WallCanvas({ children }: { readonly children: ReactNode }): ReactElement {
-  const [ref, screen] = useSize();
-  const scale = screen.width / CANVAS_WIDTH;
-  return (
-    <div ref={ref} className="absolute left-0 top-0 h-full w-full overflow-hidden">
-      {scale > 0 && (
-        <div
-          className="flex flex-col px-[36px] pb-[20px] pt-[24px]"
-          style={{
-            width: CANVAS_WIDTH,
-            height: screen.height / scale,
-            transform: `scale(${scale.toString()})`,
-            transformOrigin: '0 0',
-          }}
-        >
-          {children}
-        </div>
-      )}
-    </div>
-  );
+/** Размер области: раскладку плиток и длину очередей считает экран сам. */
+function useSize(): [React.RefObject<HTMLDivElement | null>, { width: number; height: number }] {
+  const ref = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const element = ref.current;
+    if (element === null) return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry !== undefined) setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+  return [ref, size];
 }
+
+/* -------------------------------------------------------------------------- */
+/*                               Цвета статусов                               */
+/* -------------------------------------------------------------------------- */
+
+/** Цвет полосы — цвет статуса, как на табло в панели: выезд — цветом этапа «Установка». */
+const LANE_STYLE: Readonly<Record<WallLane, { dot: string; text: string; ring: string; tint: string }>> = {
+  working: {
+    dot: 'bg-positive',
+    text: 'text-positive',
+    ring: 'wall-breathe shadow-[inset_0_0_0_3px_rgb(var(--positive)/1)]',
+    tint: 'from-positive/[0.16]',
+  },
+  trip: {
+    dot: 'bg-stage-installation',
+    text: 'text-stage-installation',
+    ring: 'shadow-[inset_0_0_0_3px_rgb(var(--stage-installation)/0.85)]',
+    tint: 'from-stage-installation/[0.16]',
+  },
+  break: {
+    dot: 'bg-warning',
+    text: 'text-warning',
+    ring: 'shadow-[inset_0_0_0_3px_rgb(var(--warning)/0.85)]',
+    tint: 'from-warning/[0.14]',
+  },
+  idle: {
+    dot: 'bg-info',
+    text: 'text-info',
+    ring: 'shadow-[inset_0_0_0_3px_rgb(var(--info)/0.7)]',
+    tint: 'from-info/[0.12]',
+  },
+  off: {
+    dot: 'bg-muted',
+    text: 'text-muted',
+    ring: 'shadow-[inset_0_0_0_1px_rgb(var(--border-subtle)/1)]',
+    tint: 'from-ink/[0.05]',
+  },
+};
+
+const QUEUE_STYLE: Readonly<Record<QueueStatusName, string>> = {
+  [QueueStatus.SEWN]: 'border-stage-sewing/40 bg-stage-sewing/15 text-stage-sewing',
+  [QueueStatus.CHECKING]: 'border-stage-qc/40 bg-stage-qc/15 text-stage-qc',
+  [QueueStatus.FAILED]: 'border-danger/40 bg-danger/15 text-danger',
+  [QueueStatus.WAITING]: 'border-warning/40 bg-warning/15 text-warning',
+  [QueueStatus.TAKEN]: 'border-positive/40 bg-positive/15 text-positive',
+};
 
 /* -------------------------------------------------------------------------- */
 /*                                   Шапка                                    */
 /* -------------------------------------------------------------------------- */
 
-function Figure({ value, unit, label }: { readonly value: string; readonly unit?: string; readonly label: string }): ReactElement {
+function Stat({ value, unit, label, accent }: {
+  readonly value: string;
+  readonly unit?: string;
+  readonly label: string;
+  readonly accent?: string;
+}): ReactElement {
   return (
-    <p className="ml-[52px] whitespace-nowrap leading-none">
-      <span className="font-editorial text-[54px] font-bold">{value}</span>
-      {unit !== undefined && <span className="ml-[8px] text-[24px]">{unit}</span>}
-      <span className="mt-[8px] block text-[21px] text-[#c9c3b2]">{label}</span>
-    </p>
+    <div className="min-w-0 border-l border-ink/10 pl-[20px]">
+      <p className="whitespace-nowrap font-bold tabular-nums leading-none text-primary">
+        <span className={cn('text-[40px]', accent)}>{value}</span>
+        {unit !== undefined && <span className="ml-[6px] text-[22px] font-medium text-secondary">{unit}</span>}
+      </p>
+      <p className="mt-[7px] whitespace-nowrap text-[18px] text-secondary">{label}</p>
+    </div>
   );
 }
 
-function WallHeader({ groups, branchName, lastSuccessAt, stale, locale, text }: {
+function WallHeader({
+  groups,
+  queues,
+  branchName,
+  lastSuccessAt,
+  stale,
+  locale,
+  text,
+}: {
   readonly groups: readonly TvWallGroup[];
+  readonly queues: TvWallQueues | null;
   readonly branchName: string | null;
   readonly lastSuccessAt: Date | null;
   readonly stale: boolean;
@@ -134,63 +235,338 @@ function WallHeader({ groups, branchName, lastSuccessAt, stale, locale, text }: 
 }): ReactElement {
   const now = useNow();
   const offline = stale && lastSuccessAt !== null;
+  const live = [
+    lastSuccessAt === null ? text.connecting : offline ? text.offline : text.online,
+    branchName ?? text.allBranches,
+    lastSuccessAt === null ? null : offline ? text.dataFrom(tvTime(lastSuccessAt)) : null,
+  ].filter((part) => part !== null);
+
   const boards = groups.map((entry) => entry.board).filter((board): board is TvBoardData => board !== null);
   const onShift = boards.reduce((sum, board) => sum + board.summary.onShift, 0);
   const headcount = boards.reduce((sum, board) => sum + board.summary.headcount, 0);
-
-  const planned = boards.some((board) => board.people.some((person) => person.plan !== null));
-  const legend = planned ? text.legend : text.legendBest;
+  const workshop = groups.find((entry) => entry.group === MonitorGroup.WORKSHOP)?.board ?? null;
+  const installation = groups.find((entry) => entry.group === MonitorGroup.INSTALLATION)?.board ?? null;
 
   return (
-    <header className="flex h-[96px] shrink-0 items-center">
-      <p className="font-editorial text-[100px] font-bold leading-none [font-variant-numeric:lining-nums_tabular-nums]">{tvTime(now)}</p>
-      <div className="ml-[28px]">
-        <p className="whitespace-nowrap text-[28px] font-semibold leading-tight">{tvDate(now, locale)}</p>
-        {offline ? (
-          <p className="mt-[4px] whitespace-nowrap rounded-[3px] bg-[#b3261e] px-[10px] text-[21px] font-bold leading-[30px] text-white">
-            {text.offline} · {text.dataFrom(tvTime(lastSuccessAt))}
-          </p>
-        ) : (
-          <p className="mt-[4px] max-w-[660px] truncate text-[21px] text-[#c9c3b2]">
-            {lastSuccessAt === null ? text.connecting : [branchName, legend].filter((part) => part !== null).join(' · ')}
-          </p>
-        )}
+    <header className="wall-row flex items-center gap-[24px]">
+      <div className="wall-row flex shrink-0 items-center gap-[15px]">
+        <img src="/logo.png" alt="Design House" width={157} height={100} className="h-[100px] w-[157px]" />
       </div>
-      <div className="ml-auto flex items-center [font-variant-numeric:lining-nums]">
-        {boards.length > 0 && <Figure value={text.of(onShift, headcount)} label={text.onShift} />}
-        {groups.map(({ group, board }) =>
-          board === null ? null : (
-            <Figure
-              key={group}
-              value={formatNumber(board.summary.monthTotal, 0)}
-              unit={text.unit[board.unit]}
-              label={group === MonitorGroup.WORKSHOP ? text.sewnMonth : text.installedMonth}
-            />
-          ),
-        )}
+      <span aria-hidden className="w-px self-stretch bg-ink/10" />
+      <div className="min-w-0 flex-1">
+        <h1 className="truncate text-[40px] font-bold leading-[1.2] tracking-tight text-primary">{text.wallTitle}</h1>
+        <p className="wall-row mt-[10px] flex items-center gap-[10px] text-[20px] text-secondary">
+          <span
+            aria-hidden
+            className={cn(
+              'h-[0.6em] w-[0.6em] shrink-0 rounded-full',
+              offline ? 'bg-danger' : lastSuccessAt === null ? 'bg-muted' : 'bg-positive',
+            )}
+          />
+          <span className={cn('truncate', offline && 'font-semibold text-danger')}>{live.join(' · ')}</span>
+        </p>
       </div>
-      <img src="/logo.png" alt="Design House" className="ml-[60px] h-[84px] w-auto" />
+      <div className="wall-row flex shrink-0 items-center gap-[20px]">
+        {boards.length > 0 && <Stat value={text.of(onShift, headcount)} label={text.onShift} accent="text-positive" />}
+        {workshop !== null && (
+          <Stat value={formatNumber(workshop.summary.monthTotal, 0)} unit={text.unit[workshop.unit]} label={text.sewnMonth} />
+        )}
+        {installation !== null && (
+          <Stat value={formatNumber(installation.summary.monthTotal, 0)} unit={text.unit[installation.unit]} label={text.installedMonth} />
+        )}
+        {queues?.qc != null && <Stat value={queues.qc.total.toString()} label={text.qcTitle} />}
+        {queues?.cornice != null && <Stat value={queues.cornice.total.toString()} label={text.corniceTitle} />}
+      </div>
+      <span aria-hidden className="w-px self-stretch bg-ink/10" />
+      <div className="shrink-0 text-right">
+        <p className="text-[81px] font-bold tabular-nums leading-none tracking-tight text-primary">{tvTime(now)}</p>
+        <p className="mt-[8px] text-[24px] text-secondary">{tvDate(now, locale)}</p>
+      </div>
     </header>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/*                                   Бирки                                    */
+/*                                   Плитка                                   */
 /* -------------------------------------------------------------------------- */
 
-/** Цвет штампа на бирке — тёмный: печать по светлой бумаге. */
-const STAMP: Readonly<Record<QueueStatusName, string>> = {
-  [QueueStatus.SEWN]: '#6b3f8f',
-  [QueueStatus.CHECKING]: '#1c5f8c',
-  [QueueStatus.FAILED]: '#b3261e',
-  [QueueStatus.WAITING]: '#8a5200',
-  [QueueStatus.TAKEN]: '#17694a',
+/** Вторая строка под именем, когда заказа в руках нет: время или машинка. */
+function tileDetail(person: TvPerson, section: WallSection, text: TvText): string | null {
+  if (person.status === LiveStatus.BREAK) return person.statusUntil === null ? null : text.until(tvTime(person.statusUntil));
+  if (person.status === LiveStatus.TRIP) return person.statusSince === null ? null : text.since(tvTime(person.statusSince));
+  if (person.status === LiveStatus.IDLE) return section !== 'sewing' || person.workstation === null ? null : text.workstation(person.workstation);
+  return null;
+}
+
+/** Уже этого — только фамилия и число без единицы: иначе они закрывают лицо. */
+const COMPACT_TILE = 170;
+
+/** Ниже этого состав заказа под номером не помещается: фото важнее. */
+const ITEMS_TILE_HEIGHT = 250;
+
+/** Кегль, при котором имя входит целиком: «Нормуродова» не должна кончаться многоточием. */
+const nameFont = (name: string, width: number, base: number): number =>
+  Math.max(11, Math.min(base, (width - 18) / (name.length * 0.64)));
+
+/**
+ * Плитка человека. Все плитки блока одинаковые: сверху выработка, внизу фото —
+ * имя, под ним статус и заказ. Просроченный заказ — красным на месте статуса.
+ */
+function WallTile({ person, section, unit, width, height, locale, text }: {
+  readonly person: TvPerson;
+  readonly section: WallSection;
+  readonly unit: TvBoardData['unit'];
+  readonly width: number;
+  readonly height: number;
+  readonly locale: Locale;
+  readonly text: TvText;
+}): ReactElement {
+  const lane = wallLaneOf(person.status);
+  const style = LANE_STYLE[lane];
+  const work = lane === 'working' || lane === 'trip' ? person.current[0] : undefined;
+  const detail = work === undefined ? tileDetail(person, section, text) : work.orderNumber;
+  const overdue = work?.overdue === true;
+  const name = width < COMPACT_TILE ? (person.fullName.trim().split(/\s+/)[0] ?? person.fullName) : shortName(person.fullName);
+  // Гладильщик не шьёт: «0 шт» на его фото читалось бы как «ничего не сделал».
+  const showCount = section !== 'ironing' || person.counts.month > 0;
+
+  return (
+    <article className="relative flex shrink-0 flex-col overflow-hidden rounded-[16px] bg-panel" style={{ width, height }}>
+      <div className="relative min-h-0 flex-1">
+        <PersonPhoto
+          name={person.fullName}
+          photoUrl={person.photoUrl}
+          variant="tv"
+          dimmed={lane === 'off'}
+          noPhotoLabel={text.noPhoto}
+          className={cn('h-full w-full', width < COMPACT_TILE ? 'text-[15px]' : 'text-[20px]')}
+        />
+        <span
+          aria-hidden
+          className={cn('pointer-events-none wall-fill absolute inset-0 bg-gradient-to-t to-transparent to-45%', style.tint)}
+        />
+        {showCount && (
+          <span className="absolute right-[8px] top-[8px] rounded-full bg-black/75 px-[10px] text-[18px] font-bold leading-[26px] tabular-nums text-white">
+            {formatNumber(person.counts.month, 0)}
+            {width >= COMPACT_TILE && <span className="ml-[4px] font-medium text-white/80">{text.unit[unit]}</span>}
+          </span>
+        )}
+        <p
+          className="absolute bottom-0 left-0 right-0 whitespace-nowrap px-[9px] pb-[5px] font-bold leading-tight text-white [text-shadow:0_1px_8px_rgb(0_0_0/0.9)]"
+          style={{ fontSize: nameFont(name, width, width < COMPACT_TILE ? 19 : 23) }}
+        >
+          {name}
+        </p>
+      </div>
+      <div className="px-[9px] pb-[8px] pt-[5px] text-[18px] leading-[23px]">
+        <p
+          className={cn('whitespace-nowrap font-semibold first-letter:uppercase', overdue ? 'text-danger' : style.text)}
+          style={{ fontSize: nameFont(overdue ? text.overdue : LIVE_STATUS_LABELS[locale][person.status], width, MIN_FONT) }}
+        >
+          {overdue ? text.overdue : LIVE_STATUS_LABELS[locale][person.status]}
+        </p>
+        {/* Пустая вторая строка держит высоту: имена в ряду стоят на одной линии. */}
+        <p
+          className={cn('h-[23px] whitespace-nowrap', work === undefined ? 'text-secondary' : 'font-mono font-bold tracking-tight text-primary')}
+          style={{ fontSize: nameFont(detail ?? '', width, MIN_FONT) }}
+        >
+          {detail}
+        </p>
+        {height >= ITEMS_TILE_HEIGHT && <p className="h-[23px] truncate text-secondary">{work?.items.text}</p>}
+      </div>
+      <span aria-hidden className={cn('pointer-events-none wall-fill absolute inset-0 rounded-[16px]', style.ring)} />
+    </article>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                Блок людей                                  */
+/* -------------------------------------------------------------------------- */
+
+const SECTION_ICON: Readonly<Record<WallSection, ReactElement>> = {
+  sewing: <Scissors aria-hidden className="h-[1em] w-[1em]" />,
+  // Утюга в lucide нет — нарисован в той же манере.
+  ironing: (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-[1em] w-[1em]"
+    >
+      <path d="M2 18a9 9 0 0 1 9-9h9l2 9Z" />
+      <path d="M9 5h8a3 3 0 0 1 3 4" />
+      <path d="M8 14h7" />
+    </svg>
+  ),
+  cornice: <Wrench aria-hidden className="h-[1em] w-[1em]" />,
+  installation: <Truck aria-hidden className="h-[1em] w-[1em]" />,
 };
 
-const TICKET = 88;
-const TICKET_GAP = 9;
+const SECTION_GROUP: Readonly<Record<WallSection, MonitorGroupName>> = {
+  sewing: MonitorGroup.WORKSHOP,
+  ironing: MonitorGroup.WORKSHOP,
+  cornice: MonitorGroup.INSTALLATION,
+  installation: MonitorGroup.INSTALLATION,
+};
 
-function Ticket({ item, now, locale, text }: {
+const TILE_GAP = 10;
+
+interface SectionData {
+  readonly section: WallSection;
+  /** `null` — снимок ещё грузится. */
+  readonly people: readonly TvPerson[] | null;
+  readonly unit: TvBoardData['unit'];
+}
+
+/** Люди блока: сначала работающие, дальше по статусам, внутри статуса — по месту. */
+function sectionData(section: WallSection, groups: readonly TvWallGroup[]): SectionData | null {
+  const entry = groups.find((candidate) => candidate.group === SECTION_GROUP[section]);
+  if (entry === undefined) return null;
+  const { board } = entry;
+  if (board === null) return { section, people: null, unit: 'pieces' };
+  const mine = sortPeople(board.people.filter((person) => person.section === section), 'place');
+  return {
+    section,
+    unit: board.unit,
+    people: WALL_LANES.flatMap((lane) => mine.filter((person) => wallLaneOf(person.status) === lane)),
+  };
+}
+
+function SectionPanel({ data, fitCount, locale, text }: {
+  readonly data: SectionData;
+  /** На сколько человек рассчитан размер плитки: у соседних блоков он общий. */
+  readonly fitCount: number;
+  readonly locale: Locale;
+  readonly text: TvText;
+}): ReactElement {
+  const [ref, area] = useSize();
+  const { section, people, unit } = data;
+  const box = { width: area.width, height: area.height, gap: TILE_GAP };
+  const common = fitTileGrid(Math.max(fitCount, 1), box);
+  // Плитка общая, а рядов — сколько нужно своим людям при том же числе колонок.
+  const cols = Math.max(1, ...common.rows);
+  const count = people?.length ?? 0;
+  const rowCount = Math.ceil(count / cols);
+  const rows = Array.from({ length: rowCount }, (_, row) => Math.floor(count / rowCount) + (row < count % rowCount ? 1 : 0));
+  const onShift = (people ?? []).filter((person) => wallLaneOf(person.status) !== 'off').length;
+
+  return (
+    <section className="surface-card flex h-full min-h-0 flex-col px-[19px] pb-[17px] pt-[14px]">
+      <h2 className="wall-row mb-[10px] flex items-center gap-[10px] text-[25px] font-bold leading-[34px] text-primary">
+        <span className="shrink-0 text-accent">{SECTION_ICON[section]}</span>
+        <span className="whitespace-nowrap">{WALL_SECTION_LABELS[locale][section]}</span>
+        <span aria-hidden className="flex-1" />
+        {people !== null && (
+          <span className="whitespace-nowrap text-[19px] font-medium text-secondary">
+            {text.onShift} {text.of(onShift, count)}
+          </span>
+        )}
+      </h2>
+      <div ref={ref} className="min-h-0 flex-1">
+        {people === null ? (
+          <div className="h-full animate-pulse rounded-[15px] bg-ink/[0.04]" aria-busy="true" />
+        ) : count === 0 ? (
+          <p className="grid h-full place-items-center text-center text-[20px] text-muted">{text.emptyGroup}</p>
+        ) : (
+          area.width > 0 && (
+            <div className="flex h-full flex-col justify-center">
+              {rows.map((size, row) => {
+                const start = rows.slice(0, row).reduce((sum, value) => sum + value, 0);
+                return (
+                  <div key={row} className="flex justify-center" style={{ marginTop: row === 0 ? 0 : TILE_GAP }}>
+                    {/* Внутренних id на ТВ нет — ключ по имени и месту. */}
+                    {people.slice(start, start + size).map((person, index) => (
+                      <div key={`${person.fullName}-${(start + index).toString()}`} style={{ marginLeft: index === 0 ? 0 : TILE_GAP }}>
+                        <WallTile
+                          person={person}
+                          section={section}
+                          unit={unit}
+                          width={common.width}
+                          height={common.height}
+                          locale={locale}
+                          text={text}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                             Лучшие и очереди                               */
+/* -------------------------------------------------------------------------- */
+
+const MEDAL: Readonly<Record<number, string>> = {
+  1: 'bg-gradient-to-br from-[#f6d58b] to-[#c9962e] text-[#2b1d05]',
+  2: 'bg-gradient-to-br from-[#eef2f4] to-[#9eaab1] text-[#1d2427]',
+  3: 'bg-gradient-to-br from-[#efb58c] to-[#a8643a] text-[#2b1405]',
+};
+
+function Leaders({ board, locale, text }: { readonly board: TvBoardData; readonly locale: Locale; readonly text: TvText }): ReactElement | null {
+  const entries = board.podium.entries.slice(0, 3);
+  if (entries.length === 0) return null;
+  const month = Number.parseInt(board.podium.month.slice(5, 7), 10);
+
+  return (
+    <section className="surface-card shrink-0 px-[19px] pb-[12px] pt-[14px]">
+      <h2 className="wall-row mb-[10px] flex items-center gap-[8px] text-[22px] font-bold text-primary">
+        <Crown aria-hidden className="h-[1.1em] w-[1.1em] fill-[#f2c94c] text-[#b8860b]" />
+        {/* Узбекская фраза начинается с месяца — с прописной, как и русская. */}
+        <span className="inline-block first-letter:uppercase">{text.leaders(monthName(month, locale).toLowerCase())}</span>
+      </h2>
+      <ol className="grid grid-cols-3">
+        {entries.map((entry, index) => {
+          const place = index + 1;
+          return (
+            <li key={`${entry.fullName}-${place.toString()}`} className="min-w-0 text-center leading-tight">
+              <div className="relative mx-auto h-[62px] w-[62px]">
+                <PersonPhoto
+                  name={entry.fullName}
+                  photoUrl={entry.photoUrl}
+                  variant="podium"
+                  noPhotoLabel={text.noPhoto}
+                  className={cn(
+                    'h-[62px] w-[62px] rounded-full border-2',
+                    place === 1 ? 'border-[#e9c46a]' : place === 2 ? 'border-[#c9d3d8]' : 'border-[#d9945f]',
+                  )}
+                />
+                <span
+                  className={cn(
+                    'absolute -bottom-[5px] -right-[9px] grid h-[28px] w-[28px] place-items-center rounded-full border-2 border-panel text-[17px] font-bold leading-none',
+                    MEDAL[place],
+                  )}
+                >
+                  {place.toString()}
+                </span>
+              </div>
+              <p className="mt-[7px] truncate text-[18px] font-semibold text-primary">
+                {entry.fullName.trim().split(/\s+/)[0] ?? entry.fullName}
+              </p>
+              <p className="whitespace-nowrap font-bold tabular-nums text-primary">
+                <span className="text-[23px]">{formatNumber(entry.value, 0)}</span>
+                <span className="ml-[4px] text-[18px] font-medium text-secondary">{text.unit[board.unit]}</span>
+              </p>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function QueueRow({ height, item, now, locale, text }: {
+  readonly height: number;
   readonly item: TvQueueItem;
   readonly now: number;
   readonly locale: Locale;
@@ -205,36 +581,45 @@ function Ticket({ item, now, locale, text }: {
       : item.status === QueueStatus.TAKEN
         ? text.inWork(text.duration(minutes))
         : text.waiting(text.duration(minutes));
-  const names = item.performers.map((person) => shortName(person.name)).join(', ');
 
   return (
-    <li
-      className="relative flex flex-col justify-center rounded-[4px] bg-[#f3ead8] pl-[46px] pr-[16px] text-[#17211c] shadow-[0_4px_10px_rgb(0_0_0/0.35)]"
-      style={{ height: TICKET, marginBottom: TICKET_GAP }}
-    >
-      {/* Отверстие под нитку, как у бирки на рулоне. */}
-      <span aria-hidden className="absolute left-[14px] top-[36px] h-[16px] w-[16px] rounded-full bg-[#12231c] shadow-[0_0_0_3px_#c4963f]" />
-      <p className="flex items-center justify-between leading-none">
-        <span className="font-mono text-[30px] font-bold tracking-tight">{item.orderNumber}</span>
-        <span
-          className="ml-[10px] truncate rounded-[3px] border-[2px] px-[8px] text-[18px] font-bold leading-[26px]"
-          style={{ color: STAMP[item.status], borderColor: STAMP[item.status] }}
-        >
-          {QUEUE_STATUS_LABELS[locale][item.status]}
-        </span>
-      </p>
-      <p className="mt-[7px] flex items-baseline justify-between text-[20px] leading-[1.2]">
-        <span className="truncate">{names === '' ? text.noPerformer : names}</span>
-        {(timing !== null || item.overdue) && (
-          <span className={cn('ml-[10px] shrink-0 font-semibold', item.overdue && 'text-[#b3261e]')}>{timing ?? text.overdue}</span>
-        )}
-      </p>
+    <li className="wall-row flex items-center gap-[12px] border-t border-ink/10 leading-[1.3] first:border-t-0" style={{ height }}>
+      {item.performers[0] !== undefined && (
+        <PersonPhoto
+          name={item.performers[0].name}
+          photoUrl={item.performers[0].photoUrl}
+          variant="podium"
+          noPhotoLabel={text.noPhoto}
+          className="h-[48px] w-[48px] shrink-0 rounded-full border-2 border-panel"
+        />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="wall-row flex items-center justify-between gap-[10px]">
+          <span className="shrink-0 font-mono text-[24px] font-bold tracking-tight text-primary">{item.orderNumber}</span>
+          <span className={cn('truncate rounded-full border px-[10px] text-[18px] font-semibold', QUEUE_STYLE[item.status])}>
+            {QUEUE_STATUS_LABELS[locale][item.status]}
+          </span>
+        </p>
+        <p className="wall-row flex items-baseline justify-between gap-[10px] text-[18px] text-secondary">
+          <span className="truncate">
+            {item.performers.length === 0 ? text.noPerformer : item.performers.map((person) => shortName(person.name)).join(', ')}
+          </span>
+          {/* Просрочен — срок красным: отдельной строкой он съедал место у следующего заказа. */}
+          {(timing !== null || item.overdue) && (
+            <span className={cn('shrink-0 tabular-nums', item.overdue && 'font-semibold text-danger')}>{timing ?? text.overdue}</span>
+          )}
+        </p>
+      </div>
     </li>
   );
 }
 
-function TicketQueue({ title, queue, locale, text }: {
+/** Номер, исполнитель и воздух вокруг них. */
+const QUEUE_ROW_MIN = 58;
+
+function QueueCard({ title, icon, queue, locale, text }: {
   readonly title: string;
+  readonly icon: ReactElement;
   /** `null` — очередь ещё грузится. */
   readonly queue: TvQueueList | null;
   readonly locale: Locale;
@@ -242,23 +627,41 @@ function TicketQueue({ title, queue, locale, text }: {
 }): ReactElement {
   const now = useNow();
   const [ref, area] = useSize();
-  const fits = Math.max(1, Math.floor((area.height + TICKET_GAP) / (TICKET + TICKET_GAP)));
-  const visible = (queue?.items ?? []).slice(0, fits);
-  const hidden = (queue?.total ?? 0) - visible.length;
+  const items = queue?.items ?? [];
+  const total = queue?.total ?? 0;
+
+  // Лишняя высота делится между строками поровну: очередь доходит до низа карточки ровно.
+  const fits = Math.max(1, Math.floor(area.height / QUEUE_ROW_MIN));
+  const visible = items.slice(0, fits);
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col">
-      <h2 className="flex h-[44px] shrink-0 items-baseline whitespace-nowrap">
-        <span className="font-editorial text-[30px] font-bold text-[#e6bd6a]">{title}</span>
-        {hidden > 0 && <span className="ml-auto text-[21px] text-[#c9c3b2]">{text.more(hidden)}</span>}
+    <section className="surface-card flex min-h-0 flex-1 flex-col px-[19px] pb-[10px] pt-[14px]">
+      <h2 className="wall-row mb-[6px] flex items-center gap-[10px] text-[25px] font-bold leading-[34px] text-primary">
+        <span className="text-accent">{icon}</span>
+        <span className="whitespace-nowrap">{title}</span>
+        <span aria-hidden className="flex-1" />
+        <span className="rounded-full bg-ink/[0.07] px-[0.6em] text-[0.85em] tabular-nums">{total.toString()}</span>
       </h2>
       <div ref={ref} className="min-h-0 flex-1 overflow-hidden">
-        {queue !== null && queue.total === 0 ? (
-          <p className="pt-[24px] text-[24px] text-[#c9c3b2]">{text.queueEmpty}</p>
+        {queue === null ? (
+          <div className="h-full animate-pulse rounded-[12px] bg-ink/[0.04]" aria-busy="true" />
+        ) : total === 0 ? (
+          <p className="wall-row flex h-full items-center justify-center gap-[10px] text-[20px] text-secondary">
+            <PackageCheck aria-hidden className="h-[1.2em] w-[1.2em]" />
+            <span>{text.queueEmpty}</span>
+          </p>
         ) : (
           <ul>
-            {area.height > 0 &&
-              visible.map((item) => <Ticket key={item.orderNumber} item={item} now={now} locale={locale} text={text} />)}
+            {visible.map((item) => (
+              <QueueRow
+                key={item.orderNumber}
+                height={area.height / fits}
+                item={item}
+                now={now}
+                locale={locale}
+                text={text}
+              />
+            ))}
           </ul>
         )}
       </div>
@@ -294,18 +697,25 @@ export function TvWall({
   readonly overlay?: ReactNode;
 }): ReactElement {
   const text = TV_TEXT[locale];
-  const showQc = groups.some((entry) => entry.group === MonitorGroup.WORKSHOP);
-  const showCornice = groups.some((entry) => entry.group === MonitorGroup.INSTALLATION);
+  const workshop = groups.find((entry) => entry.group === MonitorGroup.WORKSHOP) ?? null;
+  const installation = groups.find((entry) => entry.group === MonitorGroup.INSTALLATION) ?? null;
 
-  // Высота карниза — по числу людей, но не меньше двух пятых: пустая группа не сжимается в щель.
-  const total = groups.reduce((sum, entry) => sum + (entry.board?.people.length ?? 1), 0);
-  const weight = (entry: TvWallGroup): number => Math.max(entry.board?.people.length ?? 1, total * 0.42, 1);
+  const sections = WALL_SECTIONS.map((section) => sectionData(section, groups)).filter((data) => data !== null);
+  const top = sections.filter((data) => data.section === 'sewing');
+  const bottom = sections.filter((data) => data.section !== 'sewing');
+  const bottomCount = Math.max(1, ...bottom.map((data) => data.people?.length ?? 0));
 
   return (
-    <div className={cn('tv-wall', idle && 'cursor-none')}>
+    <div
+      className={cn(
+        'app-canvas tv-wall fixed inset-0 overflow-hidden',
+        idle && 'cursor-none',
+      )}
+    >
       <WallCanvas>
         <WallHeader
           groups={groups}
+          queues={queues}
           branchName={branchName}
           lastSuccessAt={lastSuccessAt}
           stale={stale}
@@ -313,25 +723,49 @@ export function TvWall({
           text={text}
         />
 
-        <div className="mt-[18px] flex min-h-0 flex-1">
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {groups.map((entry, index) => (
-              <div
-                key={entry.group}
-                className="min-h-0"
-                style={{ flexGrow: weight(entry), flexBasis: 0, marginTop: index === 0 ? 0 : 14 }}
-              >
-                <TvRail group={entry.group} board={entry.board} locale={locale} text={text} />
-              </div>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {workshop !== null && (
+            <div className="grid min-h-0 grid-cols-4 gap-[19px]" style={{ flex: '1.14 1 0' }}>
+              {top.map((data) => (
+                <div key={data.section} className="col-span-3 min-h-0">
+                  <SectionPanel data={data} fitCount={data.people?.length ?? 0} locale={locale} text={text} />
+                </div>
+              ))}
+              <aside className="wall-col flex min-h-0 flex-col gap-[19px]">
+                {workshop.board !== null && <Leaders board={workshop.board} locale={locale} text={text} />}
+                <QueueCard
+                  title={text.qcTitle}
+                  icon={<ShieldCheck aria-hidden className="h-[1em] w-[1em]" />}
+                  queue={queues === null ? null : queues.qc}
+                  locale={locale}
+                  text={text}
+                />
+              </aside>
+            </div>
+          )}
+          <div
+            className="grid min-h-0 gap-[19px]"
+            style={{
+              flex: '1 1 0',
+              marginTop: workshop === null ? 0 : 19,
+              gridTemplateColumns: `repeat(${(bottom.length + (installation === null ? 0 : 1)).toString()}, minmax(0, 1fr))`,
+            }}
+          >
+            {bottom.map((data) => (
+              <SectionPanel key={data.section} data={data} fitCount={bottomCount} locale={locale} text={text} />
             ))}
-          </div>
-
-          <aside className="ml-[36px] flex min-h-0 w-[464px] shrink-0 flex-col">
-            {showQc && <TicketQueue title={text.qcTitle} queue={queues === null ? null : queues.qc} locale={locale} text={text} />}
-            {showCornice && (
-              <TicketQueue title={text.corniceTitle} queue={queues === null ? null : queues.cornice} locale={locale} text={text} />
+            {installation !== null && (
+              <div className="flex min-h-0 flex-col">
+                <QueueCard
+                  title={text.corniceTitle}
+                  icon={<Ruler aria-hidden className="h-[1em] w-[1em]" />}
+                  queue={queues === null ? null : queues.cornice}
+                  locale={locale}
+                  text={text}
+                />
+              </div>
             )}
-          </aside>
+          </div>
         </div>
       </WallCanvas>
 
@@ -343,10 +777,11 @@ export function TvWall({
 /** Экран вместо табло: ссылка недействительна или групп на ней нет. */
 export function TvMessage({ title, hint }: { readonly title: string; readonly hint: string }): ReactElement {
   return (
-    <div className="tv-wall grid place-items-center p-8 text-center">
-      <div>
-        <h1 className="font-editorial text-[clamp(28px,3.4vw,120px)] font-bold">{title}</h1>
-        <p className="mt-[1vw] text-[clamp(16px,1.6vw,56px)] text-[#c9c3b2]">{hint}</p>
+    <div className="app-canvas tv-wall fixed inset-0 grid place-items-center p-8 text-center">
+      <div className="space-y-[1vw]">
+        <span aria-hidden className="mx-auto block h-px w-[4vw] bg-brass" />
+        <h1 className="text-[clamp(28px,3vw,88px)] font-bold tracking-tight text-primary">{title}</h1>
+        <p className="text-[clamp(16px,1.4vw,40px)] text-secondary">{hint}</p>
       </div>
     </div>
   );

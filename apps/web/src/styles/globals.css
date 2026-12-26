@@ -640,37 +640,28 @@
   }
 
   /**
-   * Штора того, кто сейчас работает, чуть качается: с нескольких метров
-   * живое видно раньше, чем прочитано имя. Двигается готовый слой — слабый
-   * видеочип телевизора ничего не перерисовывает.
+   * ТВ «всё сразу»: у работающих кольцо статуса медленно «дышит» — с трёх
+   * метров видно, кто за машинкой, раньше, чем прочитано имя. Медленно и без
+   * мигания: табло висит в цеху весь день.
    */
-  @keyframes wall-sway {
+  @keyframes wall-breathe {
     0%,
     100% {
-      transform: skewX(-0.55deg);
+      opacity: 1;
     }
     50% {
-      transform: skewX(0.55deg);
+      opacity: 0.45;
     }
   }
 
-  .wall-sway {
-    transform-origin: 50% 0;
-    animation: wall-sway 5.5s ease-in-out infinite;
-  }
-
-  /* Новая сшитая штука опускает штору плавно, а не рывком. */
-  .wall-drop {
-    transition: transform 1.8s cubic-bezier(0.22, 0.8, 0.3, 1);
+  /* Прозрачность, а не тень: тень перерисовывала плитки каждый кадр, и слабый браузер ТВ не успевал. */
+  .wall-breathe {
+    animation: wall-breathe 3.2s ease-in-out infinite;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .wall-sway {
+    .wall-breathe {
       animation: none;
-    }
-
-    .wall-drop {
-      transition: none;
     }
   }
 
@@ -993,20 +984,39 @@
   }
 
   /*
-    Табло на стене: тёмно-зелёная стена, на которую сверху падает свет.
-    Без стекла и размытия — видеочип телевизора слабый. Стороны выписаны по
-    одной: браузеры ТВ 2020–2021 годов (Chrome 76–79) не знают `inset`.
+    Табло на стене: те же карточки со светом, но без размытия под ними.
+    Размытие каждый кадр пересчитывает видеочип, а у телевизора он слабый;
+    с нескольких метров его не видно.
   */
-  .tv-wall {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    overflow: hidden;
-    background-color: #0d1a15;
-    background-image: linear-gradient(180deg, #1b3329 0%, #12231c 45%, #0b1612 100%);
-    color: #f3ead8;
+  .tv-wall .surface-card {
+    background-color: rgb(var(--surface-panel) / 0.8);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  /*
+    Браузеры ТВ 2020–2021 годов (Chrome 76–79) не знают `inset` и `gap` во
+    flex: слои остались бы без размеров, а подписи слиплись. Там же, где
+    `inset` есть, это правило не действует. Классы свои, а не утилиты
+    Tailwind: их имена в этом файле он размножает на все варианты.
+  */
+  @supports not (inset: 0) {
+    .tv-wall,
+    .tv-wall .surface-card::before,
+    .tv-wall .wall-fill {
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+    }
+
+    .tv-wall .wall-row > * + * {
+      margin-left: 12px;
+    }
+
+    .tv-wall .wall-col > * + * {
+      margin-top: 20px;
+    }
   }
 
   /* Акцентная карточка — сплошной неоновый градиент, как «Growth points». */

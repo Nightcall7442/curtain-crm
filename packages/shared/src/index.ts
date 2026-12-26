@@ -52,6 +52,7 @@ export * from './monitor/plan';
 export * from './monitor/installSlot';
 export * from './monitor/boardPhoto';
 export * from './monitor/wallLayout';
+export * from './monitor/wallSections';
 export * from './monitor/queues';
 
 /* Правила заказа */

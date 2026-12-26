@@ -2,12 +2,10 @@ import { LiveStatus, type LiveStatus as LiveStatusName } from '../enums/monitor.
 import type { Translated } from '../i18n/locale';
 
 /**
- * ТВ «всё сразу»: люди группы, разложенные по статусам.
+ * ТВ «всё сразу»: порядок людей в блоке — по статусам.
  *
- * Заказчик (переписка 25.10): «все должны быть видны — швеи по статусам,
- * установщики по статусам». Полоса — статус: работают, на выезде, на
- * перерыве, без заказа; закрывшие смену, выходные и не отметившиеся — одна
- * полоса «не на смене», чтобы три почти пустые полосы не съедали экран.
+ * Сначала работают, затем на выезде, на перерыве, без заказа; закрывшие
+ * смену, выходные и не отметившиеся — в конце, одной группой «не на смене».
  */
 export const WALL_LANES = ['working', 'trip', 'break', 'idle', 'off'] as const;
 
@@ -35,93 +33,44 @@ export function wallLaneOf(status: LiveStatusName): WallLane {
   }
 }
 
-/** Высота плитки к ширине: портрет во весь рост плюс имя и строка работы. */
-export const WALL_TILE_RATIO = 1.42;
 /** Крупнее — два человека на полэкрана выглядят плакатом, а не табло. */
-export const WALL_TILE_MAX = 230;
+export const WALL_TILE_MAX = 250;
+/** Ниже этого в плитку не входят фото, имя и две строки под ним. */
+export const WALL_TILE_MIN_RATIO = 1.2;
+/** Выше этого портрет превращается в столб. */
+export const WALL_TILE_MAX_RATIO = 1.7;
 
-export interface WallLanesArea {
+export interface TileGridFit {
   readonly width: number;
   readonly height: number;
-  /** Зазор между плитками внутри полосы. */
-  readonly gap: number;
-  /** Зазор между полосами. */
-  readonly laneGap: number;
-  /** Высота шапки полосы (статус и число). */
-  readonly laneHeader: number;
-  /**
-   * Наименьшая ширина каждой полосы — чтобы подпись статуса («На перерыве»,
-   * «Buyurtmasiz») не обрезалась у полосы в одну плитку. В порядке `counts`.
-   */
-  readonly minWidths?: readonly number[];
-  /** Ровно столько рядов: высоту ряда считает сам экран, `height` не ограничивает. */
-  readonly rows?: number;
-}
-
-export interface WallLanesFit {
-  /** Ширина плитки, px. */
-  readonly tile: number;
-  /** Рядов плиток — одинаково во всех полосах. */
-  readonly rows: number;
-  /** Колонок в каждой полосе, в порядке `counts`; у пустой — 0. */
-  readonly cols: readonly number[];
+  /** Сколько плиток в каждом ряду: ряды отличаются не больше чем на одну. */
+  readonly rows: readonly number[];
 }
 
 /**
- * Наибольшая плитка, при которой все полосы встают в одну строку панели.
+ * Наибольшая плитка, при которой `count` человек видны сразу, без прокрутки.
  *
- * Перебираются числа рядов: при `rows` рядах полосе с `n` людьми нужно
- * `ceil(n / rows)` колонок. Ширину плитки ограничивают сумма колонок по
- * ширине и ряды по высоте; берётся раскладка, где плитка крупнее. Прокрутки
- * и листания нет: на ТВ «все должны быть видны».
+ * Перебираются числа рядов. Люди делятся по рядам поровну (7 — это 4 и 3, а
+ * не 6 и 1), поэтому блок остаётся симметричным при любом числе людей.
  */
-export function fitStatusLanes(counts: readonly number[], area: WallLanesArea): WallLanesFit {
-  const busy = counts.filter((count) => count > 0);
-  const most = Math.max(0, ...busy);
-  if (most === 0) return { tile: WALL_TILE_MAX, rows: 0, cols: counts.map(() => 0) };
-
-  const colsFor = (rows: number): number[] => counts.map((count) => (count > 0 ? Math.ceil(count / rows) : 0));
-  const minOf = (index: number): number => area.minWidths?.[index] ?? 0;
-  const lanesGap = (busy.length - 1) * area.laneGap;
-  /** Ширина всех полос при плитке `tile`: узкая полоса — не уже своей подписи. */
-  const widthAt = (cols: readonly number[], tile: number, withMins: boolean): number =>
-    cols.reduce((sum, col, index) => {
-      if (col === 0) return sum;
-      const lane = col * tile + (col - 1) * area.gap;
-      return sum + (withMins ? Math.max(lane, minOf(index)) : lane);
-    }, lanesGap);
-
-  /*
-    Наибольшая плитка не больше `limit`, при которой полосы влезают по
-    ширине. Ширина растёт с плиткой монотонно, поэтому — делением пополам.
-    Подписи не влезают даже при нулевой плитке (экран слишком узкий) —
-    тогда без них: людей видно важнее, чем подпись целиком.
-  */
-  const widest = (cols: readonly number[], limit: number): number => {
-    const withMins = widthAt(cols, 0, true) <= area.width;
-    if (widthAt(cols, limit, withMins) <= area.width) return limit;
-    let low = 0;
-    let high = limit;
-    for (let step = 0; step < 40; step += 1) {
-      const middle = (low + high) / 2;
-      if (widthAt(cols, middle, withMins) <= area.width) low = middle;
-      else high = middle;
+export function fitTileGrid(
+  count: number,
+  area: { readonly width: number; readonly height: number; readonly gap: number },
+): TileGridFit {
+  let best: TileGridFit = { width: 0, height: 0, rows: [] };
+  for (let rows = 1; rows <= count; rows += 1) {
+    const cols = Math.ceil(count / rows);
+    const cellWidth = (area.width - (cols - 1) * area.gap) / cols;
+    const cellHeight = (area.height - (rows - 1) * area.gap) / rows;
+    const width = Math.floor(Math.min(cellWidth, cellHeight / WALL_TILE_MIN_RATIO, WALL_TILE_MAX));
+    // Ещё один ряд — только ради заметно более крупной плитки: трое в ряд ровнее, чем двое и один.
+    if (width > best.width * 1.15) {
+      best = {
+        width,
+        height: Math.floor(Math.min(cellHeight, width * WALL_TILE_MAX_RATIO)),
+        rows: Array.from({ length: rows }, (_, row) => Math.floor(count / rows) + (row < count % rows ? 1 : 0)),
+      };
     }
-    return low;
-  };
-
-  if (area.rows !== undefined) {
-    const cols = colsFor(area.rows);
-    return { tile: Math.floor(widest(cols, WALL_TILE_MAX) * 100) / 100, rows: Math.min(area.rows, most), cols };
   }
-
-  let best: WallLanesFit = { tile: 0, rows: most, cols: colsFor(most) };
-  for (let rows = 1; rows <= most; rows += 1) {
-    const cols = colsFor(rows);
-    const byHeight = (area.height - area.laneHeader - (rows - 1) * area.gap) / rows / WALL_TILE_RATIO;
-    const tile = widest(cols, Math.max(0, Math.min(byHeight, WALL_TILE_MAX)));
-    if (tile > best.tile) best = { tile, rows, cols };
-  }
-
-  return { ...best, tile: Math.max(0, Math.floor(best.tile * 100) / 100) };
+  return best;
 }

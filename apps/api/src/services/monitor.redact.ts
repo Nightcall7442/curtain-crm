@@ -33,6 +33,7 @@ export interface DisplayPerson
     | 'fullName'
     | 'photoUrl'
     | 'roles'
+    | 'section'
     | 'sewerCategory'
     | 'workstation'
     | 'status'
@@ -84,6 +85,7 @@ function toDisplayPerson(person: MonitorPerson): DisplayPerson {
     fullName: person.fullName,
     photoUrl: person.photoUrl,
     roles: person.roles,
+    section: person.section,
     sewerCategory: person.sewerCategory,
     workstation: person.workstation,
     plan:
