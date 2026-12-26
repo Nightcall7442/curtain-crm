@@ -83,7 +83,7 @@ export function PersonPhoto({
           className={cn(
             'photo-hatch flex h-full w-full flex-col items-center justify-center',
             // На ТВ низ полосы занят именем поверх фото — монограмма поднимается выше него.
-            variant === 'tv' ? 'gap-[0.35em] pb-[3em]' : 'gap-2',
+            variant === 'tv' ? 'pb-[1.6em]' : 'gap-2',
           )}
         >
           <span
@@ -94,14 +94,10 @@ export function PersonPhoto({
           >
             {initials(name)}
           </span>
-          {variant !== 'podium' && (
-            <span
-              className={cn(
-                'inline-flex items-center gap-1.5 text-muted',
-                variant === 'tv' ? 'text-[0.78em]' : 'text-footnote',
-              )}
-            >
-              <Camera aria-hidden className={variant === 'tv' ? 'h-[1.1em] w-[1.1em]' : 'h-3.5 w-3.5'} />
+          {/* На ТВ — без подписи: экран для цеха, а фото загружает руководитель у себя в панели. */}
+          {variant !== 'podium' && variant !== 'tv' && (
+            <span className="inline-flex items-center gap-1.5 text-footnote text-muted">
+              <Camera aria-hidden className="h-3.5 w-3.5" />
               {noPhotoLabel}
             </span>
           )}
