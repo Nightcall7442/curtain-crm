@@ -32,12 +32,16 @@ export interface TvText {
   readonly noWork: string;
   readonly tripSince: (time: string) => string;
   readonly breakUntil: (time: string) => string;
+  /** Только время — для узкой плитки. */
+  readonly since: (time: string) => string;
+  readonly until: (time: string) => string;
   readonly finishedAt: (time: string) => string;
   readonly noPhoto: string;
   readonly allBranches: string;
   readonly invalidTitle: string;
   readonly invalidHint: string;
   readonly emptyGroup: string;
+  readonly nobodyOnShift: string;
   readonly planTitle: string;
   readonly noPlan: string;
   readonly workstation: (number: number) => string;
@@ -83,12 +87,15 @@ export const TV_TEXT: Readonly<Record<Locale, TvText>> = {
     noWork: 'Нет текущего заказа',
     tripSince: (time) => `На выезде с ${time}`,
     breakUntil: (time) => `На перерыве до ${time}`,
+    since: (time) => `с ${time}`,
+    until: (time) => `до ${time}`,
     finishedAt: (time) => `Смена закрыта в ${time}`,
     noPhoto: 'Фото не загружено',
     allBranches: 'все филиалы',
     invalidTitle: 'Ссылка недействительна',
     invalidHint: 'Попросите новую ссылку у руководителя',
     emptyGroup: 'На табло пока никого нет',
+    nobodyOnShift: 'Сейчас никого на смене',
     planTitle: 'План месяца',
     noPlan: 'план не задан',
     workstation: (number) => `Машинка №${number.toString()}`,
@@ -136,12 +143,15 @@ export const TV_TEXT: Readonly<Record<Locale, TvText>> = {
     noWork: 'Joriy buyurtma yo‘q',
     tripSince: (time) => `${time} dan chiqishda`,
     breakUntil: (time) => `${time} gacha tanaffusda`,
+    since: (time) => `${time} dan`,
+    until: (time) => `${time} gacha`,
     finishedAt: (time) => `Smena ${time} da yopildi`,
     noPhoto: 'Rasm yuklanmagan',
     allBranches: 'barcha filiallar',
     invalidTitle: 'Havola yaroqsiz',
     invalidHint: 'Rahbardan yangi havola so‘rang',
     emptyGroup: 'Tabloda hozircha hech kim yo‘q',
+    nobodyOnShift: 'Hozir smenada hech kim yo‘q',
     planTitle: 'Oylik reja',
     noPlan: 'reja belgilanmagan',
     workstation: (number) => `${number.toString()}-mashina`,

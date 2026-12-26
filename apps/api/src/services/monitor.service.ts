@@ -31,6 +31,8 @@ import {
   type PlanSource,
   type Role as RoleName,
   type WorkPlanRow,
+  wallSectionOf,
+  type WallSection,
 } from '@curtain-crm/shared';
 
 import {
@@ -96,6 +98,8 @@ export interface MonitorPerson {
   readonly photoUrl: string | null;
   /** Только роли этой группы. */
   readonly roles: readonly RoleName[];
+  /** Блок на ТВ: швеи, утюг, карнизчики или установщики. */
+  readonly section: WallSection;
   readonly hiredAt: string | null;
   /** Ручная категория швеи, иначе расчётная; у выездных `null`. */
   readonly sewerCategory: number | null;
@@ -446,6 +450,7 @@ export async function buildBoard(db: Database, params: BuildBoardParams): Promis
       fullName: person.fullName,
       photoUrl: await photoUrlOf(person, boardPhotos.get(person.id), live.status, params.previewOnly === true),
       roles: person.roles,
+      section: wallSectionOf(person.roles, person.jobTitle),
       hiredAt: person.hiredAt,
       sewerCategory:
         group === MonitorGroup.WORKSHOP ? (person.sewerCategory ?? slow.categories.get(person.id) ?? null) : null,

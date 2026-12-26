@@ -47,6 +47,7 @@ export interface GroupPersonRow {
   readonly sewerCategory: number | null;
   readonly weeklyDayOff: number | null;
   readonly workstation: number | null;
+  readonly jobTitle: string | null;
   readonly roles: readonly RoleName[];
 }
 
@@ -66,6 +67,7 @@ export async function loadGroupPeople(
       sewerCategory: users.sewerCategory,
       weeklyDayOff: users.weeklyDayOff,
       workstation: users.workstation,
+      jobTitle: users.jobTitle,
       role: userRoles.role,
     })
     .from(users)

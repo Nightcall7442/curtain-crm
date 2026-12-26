@@ -10,7 +10,26 @@ import type { NextConfig } from 'next';
  */
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  transpilePackages: ['@curtain-crm/shared'],
+  /*
+    Библиотеки из node_modules Next отдаёт как есть, а в них — `?.` и
+    приватные методы. Браузеры телевизоров Samsung и LG 2020–2021 годов
+    (Chrome 76–79) такой файл не разбирают вовсе, и табло в цеху было чёрным
+    экраном. Поэтому всё, что грузит страница ТВ, пересобирается под
+    браузеры самой панели.
+  */
+  transpilePackages: [
+    '@curtain-crm/shared',
+    '@tanstack/query-core',
+    '@tanstack/react-query',
+    '@trpc/client',
+    '@trpc/react-query',
+    '@trpc/server',
+    'superjson',
+    'copy-anything',
+    'is-what',
+    'tailwind-merge',
+    'zod',
+  ],
 
   /**
    * Публичный лендинг иллюстрируется стоковыми фотографиями с Unsplash —

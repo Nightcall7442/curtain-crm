@@ -35,6 +35,7 @@ function boardWith(leak: { readonly address: string; readonly clientName: string
         fullName: 'Бекзод Эргашев',
         photoUrl: null,
         roles: ['installer'],
+        section: 'installation',
         hiredAt: '2024-01-15',
         sewerCategory: null,
         workstation: 4,
