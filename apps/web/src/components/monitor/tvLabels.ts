@@ -11,7 +11,6 @@ import type { BoardUnit } from './labels';
  */
 export interface TvText {
   readonly unit: Readonly<Record<BoardUnit, string>>;
-  readonly perMonth: (total: string) => string;
   readonly today: string;
   readonly week: string;
   readonly month: string;
@@ -67,7 +66,6 @@ export interface TvText {
 export const TV_TEXT: Readonly<Record<Locale, TvText>> = {
   ru: {
     unit: { pieces: 'шт', orders: 'зак.' },
-    perMonth: (total) => `${total} за месяц`,
     today: 'сегодня',
     week: 'неделя',
     month: 'месяц',
@@ -124,7 +122,6 @@ export const TV_TEXT: Readonly<Record<Locale, TvText>> = {
   },
   uz: {
     unit: { pieces: 'dona', orders: 'buyurtma' },
-    perMonth: (total) => `oyda ${total}`,
     today: 'bugun',
     week: 'hafta',
     month: 'oy',

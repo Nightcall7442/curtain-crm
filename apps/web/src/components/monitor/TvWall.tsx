@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  fitTileGrid,
   formatIsoDateShort,
   isoWeekdayOf,
   LIVE_STATUS_LABELS,
@@ -22,29 +23,36 @@ import {
   workshopToday,
   type Locale,
   type MonitorGroup as MonitorGroupName,
+  type QueueStatus as QueueStatusName,
+  type WallLane,
   type WallSection,
 } from '@curtain-crm/shared';
+import { Crown, PackageCheck, Ruler, Scissors, ShieldCheck, Truck, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 
 import type { RouterOutputs } from '@/lib/trpc';
-import { cn, formatNumber, initials } from '@/lib/utils';
+import { cn, formatNumber } from '@/lib/utils';
 
+import { PersonPhoto } from './PersonPhoto';
 import { TV_TEXT, type TvText } from './tvLabels';
 
 /**
- * ТВ «всё сразу»: весь цех на одном экране, без ротации и листания.
+ * ТВ «всё сразу».
  *
- * Одна сетка на весь экран — шесть равных колонок. Швеи занимают две, утюг,
- * карнизчики, установщики и очереди — по одной. Человек — строка с фото, и
- * высота строки во всех колонках общая, поэтому люди разных блоков стоят на
- * одних линиях. Рамок и карточек нет: блоки разделяет воздух.
- *
- * Цветов два, и оба значат одно: зелёный — работает, красный — просрочено.
- * Остальное — белый и серый (`tv-*` в globals.css).
+ * Заказчик (переписка 25.10): «все должны быть видны: швеи по статусам,
+ * установщики по статусам; справа — контроль качества, очередь с
+ * исполнителями; рядом — очередь на карнизы: номер заказа, исполнитель,
+ * статус». Ротации групп и листания нет: экран один, и на нём весь цех.
  *
  * Экран рисуется на холсте шириной 1920 и целиком масштабируется под
- * телевизор: 960×540, 1366×768 и 4K показывают одно и то же. Браузеры ТВ
- * бывают уровня Chrome 76: без `gap` во flex и без `inset`.
+ * телевизор (`WallCanvas`): 960×540, 1366×768 и 4K показывают одно и то же.
+ *
+ * Сетка — четыре равные колонки и два ряда. Сверху швеи (три колонки), под
+ * ними утюг, карнизчики и установщики — по одной; справа «Лучшие» с ОТК и
+ * карнизы, по тем же линиям. Кто не на смене — тонкой полосой внизу: в
+ * блоках только те, кто сейчас в цеху или на выезде. Плитки в нижних блоках одного размера.
+ * Читают с нескольких метров: мельче `MIN_FONT` текст становится, только
+ * когда людей столько, что имя иначе не входит в плитку.
  */
 
 /** Снимок группы: и `display.board` по ссылке, и `monitor.board` руководителя. */
@@ -65,31 +73,67 @@ export interface TvWallGroup {
   readonly board: TvBoardData | null;
 }
 
-/* -------------------------------------------------------------------------- */
-/*                               Холст и сетка                                */
-/* -------------------------------------------------------------------------- */
+/** Время на ТВ — всегда ташкентское: часовой пояс самого телевизора никто не настраивал. */
+const tvTime = (at: Date | number): string =>
+  new Intl.DateTimeFormat('ru-RU', { timeZone: WORKSHOP_TIME_ZONE, hour: '2-digit', minute: '2-digit' }).format(at);
 
+function tvDate(now: number, locale: Locale): string {
+  const { year, month, day } = workshopToday(new Date(now));
+  const weekday = weekdayName(isoWeekdayOf(new Date(Date.UTC(year, month - 1, day))), locale).toLowerCase();
+  return locale === 'uz'
+    ? `${weekday}, ${day.toString()}-${monthNameGenitive(month, locale)}`
+    : `${weekday}, ${day.toString()} ${monthNameGenitive(month, locale)}`;
+}
+
+/** Ширина холста: все размеры в этом файле — в его пикселях. */
 const CANVAS_WIDTH = 1920;
-const PAD_X = 48;
-const COLUMNS = 6;
-const COLUMN_GAP = 34;
-const COLUMN = (CANVAS_WIDTH - 2 * PAD_X - (COLUMNS - 1) * COLUMN_GAP) / COLUMNS;
+/** Мельче на стене не прочесть; исключение — инициалы в маленьких кругах вместо фото. */
+const MIN_FONT = 18;
 
-const GRID = {
-  display: 'grid',
-  gridTemplateColumns: `repeat(${COLUMNS.toString()}, ${COLUMN.toString()}px)`,
-  columnGap: COLUMN_GAP,
-} as const;
+/**
+ * Холст 1920 точек шириной, растянутый под экран.
+ *
+ * Высота — по пропорциям экрана, поэтому полей нет ни на 16:9, ни на
+ * мониторе 16:10. До первого замера ничего не рисуем: кадр в чужом масштабе
+ * мигнул бы при каждой плановой перезагрузке.
+ */
+function WallCanvas({ children }: { readonly children: ReactNode }): ReactElement {
+  const [ref, screen] = useSize();
+  const scale = screen.width / CANVAS_WIDTH;
+  return (
+    <div ref={ref} className="absolute left-0 top-0 h-full w-full overflow-hidden">
+      {scale > 0 && (
+        <div
+          className="wall-col flex flex-col gap-[20px] px-[40px] py-[22px]"
+          style={{
+            width: CANVAS_WIDTH,
+            height: screen.height / scale,
+            transform: `scale(${scale.toString()})`,
+            transformOrigin: '0 0',
+          }}
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
 
-const span = (columns: number): { gridColumn: string } => ({ gridColumn: `span ${columns.toString()}` });
+/** Секундный такт для часов, «обновлено N с назад» и «ждёт 40 мин». */
+function useNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, []);
+  return now;
+}
 
-/** Меньше рядов — строки выросли бы в плакат. */
-const MIN_ROWS = 4;
-/** Фото — портрет: шире 112 длинная фамилия рядом уже не встаёт полным кеглем. */
-const PHOTO_WIDTH = 112;
-const PHOTO_HEIGHT = 150;
-
-/** Размер области: высоту строки экран считает сам. */
+/** Размер области: раскладку плиток и длину очередей считает экран сам. */
 function useSize(): [React.RefObject<HTMLDivElement | null>, { width: number; height: number }] {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -107,76 +151,76 @@ function useSize(): [React.RefObject<HTMLDivElement | null>, { width: number; he
   return [ref, size];
 }
 
-function WallCanvas({ children }: { readonly children: ReactNode }): ReactElement {
-  const [ref, screen] = useSize();
-  const scale = screen.width / CANVAS_WIDTH;
-  return (
-    <div ref={ref} className="absolute left-0 top-0 h-full w-full overflow-hidden">
-      {scale > 0 && (
-        <div
-          className="flex flex-col"
-          style={{
-            width: CANVAS_WIDTH,
-            height: screen.height / scale,
-            padding: `34px ${PAD_X.toString()}px 30px`,
-            transform: `scale(${scale.toString()})`,
-            transformOrigin: '0 0',
-          }}
-        >
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
+/* -------------------------------------------------------------------------- */
+/*                               Цвета статусов                               */
+/* -------------------------------------------------------------------------- */
 
-/** Секундный такт для часов и «ждёт 40 мин». */
-function useNow(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNow(Date.now());
-    }, 1000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, []);
-  return now;
-}
+/** Цвет полосы — цвет статуса, как на табло в панели: выезд — цветом этапа «Установка». */
+const LANE_STYLE: Readonly<Record<WallLane, { dot: string; text: string; ring: string; tint: string }>> = {
+  working: {
+    dot: 'bg-positive',
+    text: 'text-positive',
+    ring: 'wall-breathe shadow-[inset_0_0_0_3px_rgb(var(--positive)/1)]',
+    tint: 'from-positive/[0.16]',
+  },
+  trip: {
+    dot: 'bg-stage-installation',
+    text: 'text-stage-installation',
+    ring: 'shadow-[inset_0_0_0_3px_rgb(var(--stage-installation)/0.85)]',
+    tint: 'from-stage-installation/[0.16]',
+  },
+  break: {
+    dot: 'bg-warning',
+    text: 'text-warning',
+    ring: 'shadow-[inset_0_0_0_3px_rgb(var(--warning)/0.85)]',
+    tint: 'from-warning/[0.14]',
+  },
+  idle: {
+    dot: 'bg-info',
+    text: 'text-info',
+    ring: 'shadow-[inset_0_0_0_3px_rgb(var(--info)/0.7)]',
+    tint: 'from-info/[0.12]',
+  },
+  off: {
+    dot: 'bg-muted',
+    text: 'text-muted',
+    ring: 'shadow-[inset_0_0_0_1px_rgb(var(--border-subtle)/1)]',
+    tint: 'from-ink/[0.05]',
+  },
+};
 
-/** Время на ТВ — всегда ташкентское: часовой пояс самого телевизора никто не настраивал. */
-const tvTime = (at: Date | number): string =>
-  new Intl.DateTimeFormat('ru-RU', { timeZone: WORKSHOP_TIME_ZONE, hour: '2-digit', minute: '2-digit' }).format(at);
-
-function tvDate(now: number, locale: Locale): string {
-  const { year, month, day } = workshopToday(new Date(now));
-  const weekday = weekdayName(isoWeekdayOf(new Date(Date.UTC(year, month - 1, day))), locale).toLowerCase();
-  return locale === 'uz'
-    ? `${weekday}, ${day.toString()}-${monthNameGenitive(month, locale)}`
-    : `${weekday}, ${day.toString()} ${monthNameGenitive(month, locale)}`;
-}
-
-const surname = (fullName: string): string => fullName.trim().split(/\s+/)[0] ?? fullName;
-
-/** Кегль, при котором строка входит целиком: фамилия не кончается многоточием. */
-const fitFont = (value: string, width: number, base: number, glyph = 0.6): number =>
-  Math.min(base, width / (Math.max(1, value.length) * glyph));
+const QUEUE_STYLE: Readonly<Record<QueueStatusName, string>> = {
+  [QueueStatus.SEWN]: 'border-stage-sewing/40 bg-stage-sewing/15 text-stage-sewing',
+  [QueueStatus.CHECKING]: 'border-stage-qc/40 bg-stage-qc/15 text-stage-qc',
+  [QueueStatus.FAILED]: 'border-danger/40 bg-danger/15 text-danger',
+  [QueueStatus.WAITING]: 'border-warning/40 bg-warning/15 text-warning',
+  [QueueStatus.TAKEN]: 'border-positive/40 bg-positive/15 text-positive',
+};
 
 /* -------------------------------------------------------------------------- */
 /*                                   Шапка                                    */
 /* -------------------------------------------------------------------------- */
 
-function Figure({ value, label }: { readonly value: string; readonly label: string }): ReactElement {
+function Stat({ value, unit, label, accent }: {
+  readonly value: string;
+  readonly unit?: string;
+  readonly label: string;
+  readonly accent?: string;
+}): ReactElement {
   return (
-    <div className="whitespace-nowrap">
-      <p className="text-[44px] font-semibold tabular-nums leading-[48px]">{value}</p>
-      <p className="tv-second mt-[6px] text-[20px] leading-[26px]">{label}</p>
+    <div className="min-w-0 border-l border-ink/10 pl-[20px]">
+      <p className="whitespace-nowrap font-bold tabular-nums leading-none text-primary">
+        <span className={cn('text-[40px]', accent)}>{value}</span>
+        {unit !== undefined && <span className="ml-[6px] text-[22px] font-medium text-secondary">{unit}</span>}
+      </p>
+      <p className="mt-[7px] whitespace-nowrap text-[18px] text-secondary">{label}</p>
     </div>
   );
 }
 
 function WallHeader({
   groups,
+  queues,
   branchName,
   lastSuccessAt,
   stale,
@@ -184,6 +228,7 @@ function WallHeader({
   text,
 }: {
   readonly groups: readonly TvWallGroup[];
+  readonly queues: TvWallQueues | null;
   readonly branchName: string | null;
   readonly lastSuccessAt: Date | null;
   readonly stale: boolean;
@@ -191,60 +236,185 @@ function WallHeader({
   readonly text: TvText;
 }): ReactElement {
   const now = useNow();
+  const offline = stale && lastSuccessAt !== null;
+  const live = [
+    lastSuccessAt === null ? text.connecting : offline ? text.offline : text.online,
+    branchName ?? text.allBranches,
+    lastSuccessAt === null ? null : offline ? text.dataFrom(tvTime(lastSuccessAt)) : null,
+  ].filter((part) => part !== null);
+
   const boards = groups.map((entry) => entry.board).filter((board): board is TvBoardData => board !== null);
   const onShift = boards.reduce((sum, board) => sum + board.summary.onShift, 0);
   const headcount = boards.reduce((sum, board) => sum + board.summary.headcount, 0);
+  const workshop = groups.find((entry) => entry.group === MonitorGroup.WORKSHOP)?.board ?? null;
+  const installation = groups.find((entry) => entry.group === MonitorGroup.INSTALLATION)?.board ?? null;
 
   return (
-    <header className="shrink-0" style={GRID}>
-      <img src="/logo.png" alt="Design House" width={127} height={81} className="h-[81px] w-[127px]" />
-      {boards.length > 0 && <Figure value={text.of(onShift, headcount)} label={text.onShift} />}
-      {boards.map((board) => (
-        <Figure
-          key={board.group}
-          value={`${formatNumber(board.summary.monthTotal, 0)} ${text.unit[board.unit]}`}
-          label={board.group === MonitorGroup.WORKSHOP ? text.sewnMonth : text.installedMonth}
-        />
-      ))}
-      {/* Связь — только когда её нет: «онлайн» на стене ничего не сообщает. */}
-      <div className="text-[20px] leading-[26px]" style={{ gridColumn: '5' }}>
-        {branchName !== null && <p className="tv-second">{branchName}</p>}
-        {stale && lastSuccessAt !== null && (
-          <p className="tv-late font-semibold">
-            {text.offline}, {text.dataFrom(tvTime(lastSuccessAt))}
-          </p>
-        )}
+    <header className="wall-row flex items-center gap-[24px]">
+      <div className="wall-row flex shrink-0 items-center gap-[15px]">
+        <img src="/logo.png" alt="Design House" width={157} height={100} className="h-[100px] w-[157px]" />
       </div>
-      <div className="whitespace-nowrap" style={{ gridColumn: '6' }}>
-        <p className="text-[64px] font-semibold tabular-nums leading-[48px] tracking-[-0.02em]">{tvTime(now)}</p>
-        <p className="tv-second mt-[6px] text-[20px] leading-[26px]">{tvDate(now, locale)}</p>
+      <span aria-hidden className="w-px self-stretch bg-ink/10" />
+      <div className="min-w-0 flex-1">
+        <h1 className="truncate text-[40px] font-bold leading-[1.2] tracking-tight text-primary">{text.wallTitle}</h1>
+        <p className="wall-row mt-[10px] flex items-center gap-[10px] text-[20px] text-secondary">
+          <span
+            aria-hidden
+            className={cn(
+              'h-[0.6em] w-[0.6em] shrink-0 rounded-full',
+              offline ? 'bg-danger' : lastSuccessAt === null ? 'bg-muted' : 'bg-positive',
+            )}
+          />
+          <span className={cn('truncate', offline && 'font-semibold text-danger')}>{live.join(' · ')}</span>
+        </p>
+      </div>
+      <div className="wall-row flex shrink-0 items-center gap-[20px]">
+        {boards.length > 0 && <Stat value={text.of(onShift, headcount)} label={text.onShift} accent="text-positive" />}
+        {workshop !== null && (
+          <Stat value={formatNumber(workshop.summary.monthTotal, 0)} unit={text.unit[workshop.unit]} label={text.sewnMonth} />
+        )}
+        {installation !== null && (
+          <Stat value={formatNumber(installation.summary.monthTotal, 0)} unit={text.unit[installation.unit]} label={text.installedMonth} />
+        )}
+        {queues?.qc != null && <Stat value={queues.qc.total.toString()} label={text.qcTitle} />}
+        {queues?.cornice != null && <Stat value={queues.cornice.total.toString()} label={text.corniceTitle} />}
+      </div>
+      <span aria-hidden className="w-px self-stretch bg-ink/10" />
+      <div className="shrink-0 text-right">
+        <p className="text-[81px] font-bold tabular-nums leading-none tracking-tight text-primary">{tvTime(now)}</p>
+        <p className="mt-[8px] text-[24px] text-secondary">{tvDate(now, locale)}</p>
       </div>
     </header>
   );
 }
 
-/** Заголовок колонки. Линия под ним — одна на всех колонках. */
-function Heading({ title, note }: { readonly title: string; readonly note: string | null }): ReactElement {
+/* -------------------------------------------------------------------------- */
+/*                                   Плитка                                   */
+/* -------------------------------------------------------------------------- */
+
+/** Вторая строка под именем, когда заказа в руках нет: время или машинка. */
+function tileDetail(person: TvPerson, section: WallSection, text: TvText): string | null {
+  if (person.status === LiveStatus.BREAK) return person.statusUntil === null ? null : text.until(tvTime(person.statusUntil));
+  if (person.status === LiveStatus.TRIP) return person.statusSince === null ? null : text.since(tvTime(person.statusSince));
+  if (person.status === LiveStatus.IDLE) return section !== 'sewing' || person.workstation === null ? null : text.workstation(person.workstation);
+  return null;
+}
+
+/** Уже этого — только фамилия и число без единицы: иначе они закрывают лицо. */
+const COMPACT_TILE = 170;
+
+/** Ниже этого счётчик и инициалы мельче: на фото остаётся место для лица. */
+const SHORT_TILE = 150;
+
+/** Ниже этого состав заказа под номером не помещается: фото важнее. */
+const ITEMS_TILE_HEIGHT = 250;
+
+/** Кегль, при котором имя входит целиком: «Нормуродова» не должна кончаться многоточием. */
+const nameFont = (name: string, width: number, base: number): number =>
+  Math.max(11, Math.min(base, (width - 18) / (name.length * 0.64)));
+
+/**
+ * Плитка человека. Все плитки блока одинаковые: сверху выработка, внизу фото —
+ * имя, под ним статус и заказ. Просроченный заказ — красным на месте статуса.
+ */
+function WallTile({ person, section, unit, width, height, locale, text }: {
+  readonly person: TvPerson;
+  readonly section: WallSection;
+  readonly unit: TvBoardData['unit'];
+  readonly width: number;
+  readonly height: number;
+  readonly locale: Locale;
+  readonly text: TvText;
+}): ReactElement {
+  const lane = wallLaneOf(person.status);
+  const style = LANE_STYLE[lane];
+  const work = lane === 'working' || lane === 'trip' ? person.current[0] : undefined;
+  const detail = work === undefined ? tileDetail(person, section, text) : work.orderNumber;
+  const overdue = work?.overdue === true;
+  const short = height < SHORT_TILE;
+  const name = width < COMPACT_TILE ? (person.fullName.trim().split(/\s+/)[0] ?? person.fullName) : shortName(person.fullName);
+  // Гладильщик не шьёт: «0 шт» на его фото читалось бы как «ничего не сделал».
+  const showCount = section !== 'ironing' || person.counts.month > 0;
+
   return (
-    <h2 className="tv-line flex h-[46px] items-baseline justify-between whitespace-nowrap border-b text-[25px] font-semibold leading-[34px]">
-      <span>{title}</span>
-      {note !== null && <span className="tv-second text-[20px] font-normal tabular-nums">{note}</span>}
-    </h2>
+    <article className="relative flex shrink-0 flex-col overflow-hidden rounded-[16px] bg-panel" style={{ width, height }}>
+      <div className="relative min-h-0 flex-1">
+        <PersonPhoto
+          name={person.fullName}
+          photoUrl={person.photoUrl}
+          variant="tv"
+          noPhotoLabel={text.noPhoto}
+          className={cn('h-full w-full', short ? 'text-[11px]' : width < COMPACT_TILE ? 'text-[15px]' : 'text-[20px]')}
+        />
+        <span
+          aria-hidden
+          className={cn('pointer-events-none wall-fill absolute inset-0 bg-gradient-to-t to-transparent to-45%', style.tint)}
+        />
+        {showCount && (
+          <span
+            className={cn(
+              'absolute rounded-full bg-black/75 font-bold tabular-nums text-white',
+              short ? 'right-[5px] top-[5px] px-[7px] text-[15px] leading-[20px]' : 'right-[8px] top-[8px] px-[10px] text-[18px] leading-[26px]',
+            )}
+          >
+            {formatNumber(person.counts.month, 0)}
+            {width >= COMPACT_TILE && <span className="ml-[4px] font-medium text-white/80">{text.unit[unit]}</span>}
+          </span>
+        )}
+        <p
+          className="absolute bottom-0 left-0 right-0 whitespace-nowrap px-[9px] pb-[5px] font-bold leading-tight text-white [text-shadow:0_1px_8px_rgb(0_0_0/0.9)]"
+          style={{ fontSize: nameFont(name, width, width < COMPACT_TILE ? 19 : 23) }}
+        >
+          {name}
+        </p>
+      </div>
+      <div className="px-[9px] pb-[8px] pt-[5px] text-[18px] leading-[23px]">
+        <p
+          className={cn('whitespace-nowrap font-semibold first-letter:uppercase', overdue ? 'text-danger' : style.text)}
+          style={{ fontSize: nameFont(overdue ? text.overdue : LIVE_STATUS_LABELS[locale][person.status], width, MIN_FONT) }}
+        >
+          {overdue ? text.overdue : LIVE_STATUS_LABELS[locale][person.status]}
+        </p>
+        {/* Пустая вторая строка держит высоту: имена в ряду стоят на одной линии. */}
+        <p
+          className={cn('h-[23px] whitespace-nowrap', work === undefined ? 'text-secondary' : 'font-mono font-bold tracking-tight text-primary')}
+          style={{ fontSize: nameFont(detail ?? '', width, MIN_FONT) }}
+        >
+          {detail}
+        </p>
+        {height >= ITEMS_TILE_HEIGHT && <p className="h-[23px] truncate text-secondary">{work?.items.text}</p>}
+      </div>
+      <span aria-hidden className={cn('pointer-events-none wall-fill absolute inset-0 rounded-[16px]', style.ring)} />
+    </article>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/*                                   Люди                                     */
+/*                                Блок людей                                  */
 /* -------------------------------------------------------------------------- */
 
-interface SectionData {
-  readonly section: WallSection;
-  readonly unit: TvBoardData['unit'];
-  /** Кто на смене; `null` — снимок ещё грузится. */
-  readonly people: readonly TvPerson[] | null;
-  /** Кто не на смене: стоят не в блоке, а строкой внизу. */
-  readonly off: readonly TvPerson[];
-}
+const SECTION_ICON: Readonly<Record<WallSection, ReactElement>> = {
+  sewing: <Scissors aria-hidden className="h-[1em] w-[1em]" />,
+  // Утюга в lucide нет — нарисован в той же манере.
+  ironing: (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-[1em] w-[1em]"
+    >
+      <path d="M2 18a9 9 0 0 1 9-9h9l2 9Z" />
+      <path d="M9 5h8a3 3 0 0 1 3 4" />
+      <path d="M8 14h7" />
+    </svg>
+  ),
+  cornice: <Wrench aria-hidden className="h-[1em] w-[1em]" />,
+  installation: <Truck aria-hidden className="h-[1em] w-[1em]" />,
+};
 
 const SECTION_GROUP: Readonly<Record<WallSection, MonitorGroupName>> = {
   sewing: MonitorGroup.WORKSHOP,
@@ -253,214 +423,236 @@ const SECTION_GROUP: Readonly<Record<WallSection, MonitorGroupName>> = {
   installation: MonitorGroup.INSTALLATION,
 };
 
+const TILE_GAP = 10;
+
+interface SectionData {
+  readonly section: WallSection;
+  /** Кто на смене; `null` — снимок ещё грузится. */
+  readonly people: readonly TvPerson[] | null;
+  /** Кто не на смене: стоят не в блоке, а в полосе внизу. */
+  readonly off: readonly TvPerson[];
+  readonly unit: TvBoardData['unit'];
+}
+
 /** Люди блока: сначала работающие, дальше по статусам, внутри статуса — по месту. */
 function sectionData(section: WallSection, groups: readonly TvWallGroup[]): SectionData | null {
   const entry = groups.find((candidate) => candidate.group === SECTION_GROUP[section]);
   if (entry === undefined) return null;
   const { board } = entry;
   if (board === null) return { section, people: null, off: [], unit: 'pieces' };
-  const mine = sortPeople(
-    board.people.filter((person) => person.section === section),
-    'place',
-  );
+  const mine = sortPeople(board.people.filter((person) => person.section === section), 'place');
+  const inLane = (lane: WallLane): TvPerson[] => mine.filter((person) => wallLaneOf(person.status) === lane);
   return {
     section,
     unit: board.unit,
-    people: WALL_LANES.filter((lane) => lane !== 'off').flatMap((lane) =>
-      mine.filter((person) => wallLaneOf(person.status) === lane),
-    ),
-    off: mine.filter((person) => wallLaneOf(person.status) === 'off'),
+    people: WALL_LANES.filter((lane) => lane !== 'off').flatMap(inLane),
+    off: inLane('off'),
   };
 }
 
-/** Фото; нет его или не открылось — инициалы на ровном поле. */
-function Photo({
-  person,
-  width,
-  height,
-}: {
-  readonly person: TvPerson;
-  readonly width: number;
-  readonly height: number;
-}): ReactElement {
-  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
-  const { photoUrl, fullName } = person;
-  if (photoUrl !== null && photoUrl !== brokenUrl) {
-    return (
-      <img
-        src={photoUrl}
-        alt={fullName}
-        decoding="async"
-        onError={() => {
-          setBrokenUrl(photoUrl);
-        }}
-        className="block rounded-[4px] object-cover object-[50%_25%]"
-        style={{ width, height }}
-      />
-    );
-  }
-  return (
-    <span
-      className="tv-blank tv-second grid place-items-center rounded-[4px] font-medium"
-      style={{ width, height, fontSize: width * 0.32 }}
-    >
-      {initials(fullName)}
-    </span>
-  );
-}
-
-/** До какого времени перерыв или с какого выезд. */
-function statusTime(person: TvPerson, text: TvText): string | null {
-  if (person.status === LiveStatus.BREAK && person.statusUntil !== null) return text.until(tvTime(person.statusUntil));
-  if (person.status === LiveStatus.TRIP && person.statusSince !== null) return text.since(tvTime(person.statusSince));
-  return null;
-}
-
-function PersonRow({
-  person,
-  section,
-  unit,
-  height,
-  locale,
-  text,
-}: {
-  readonly person: TvPerson;
-  readonly section: WallSection;
-  readonly unit: TvBoardData['unit'];
-  readonly height: number;
-  readonly locale: Locale;
-  readonly text: TvText;
-}): ReactElement {
-  const photoHeight = Math.min(PHOTO_HEIGHT, Math.max(height * 0.8, Math.min(height - 12, 70)));
-  const photoWidth = Math.min(PHOTO_WIDTH, photoHeight);
-  const width = COLUMN - photoWidth - 16;
-  // Выезд — тоже работа, просто не в цеху.
-  const working = person.status === LiveStatus.WORKING || person.status === LiveStatus.TRIP;
-  const work = working ? person.current[0] : undefined;
-  const late = work?.overdue === true;
-  const base = Math.max(19, Math.min(25, height * 0.2));
-  const small = Math.min(20, base - 1);
-  const full = shortName(person.fullName);
-  const name = full.length * base * 0.6 <= width ? full : surname(person.fullName);
-  const status = work?.orderNumber ?? LIVE_STATUS_LABELS[locale][person.status];
-  const time = work === undefined ? statusTime(person, text) : null;
-  const roomy = height >= 126;
-  // Гладильщик не шьёт: «0 шт» читалось бы как «ничего не сделал».
-  const total = `${formatNumber(person.counts.month, 0)} ${text.unit[unit]}`;
-  const count = section === 'ironing' && person.counts.month === 0 ? null : roomy ? text.perMonth(total) : total;
-
-  // Просрочка или время — третьей строкой, выработка — четвёртой, а в низкой строке — через точку.
-  const extra = late ? text.overdue : time;
-  const lines = [extra, count].filter((line) => line !== null);
-  const note = lines.length === 0 ? null : roomy ? (lines[0] ?? null) : lines.join(' · ');
-  const fourth = roomy ? (lines[1] ?? null) : null;
-
-  return (
-    <article style={{ height }}>
-      <div className="flex items-center" style={{ height: photoHeight }}>
-        <div className={cn('shrink-0', !working && 'opacity-60')}>
-          <Photo person={person} width={photoWidth} height={photoHeight} />
-        </div>
-        {/* Зелёная черта — работает. Место под неё есть у всех: имена стоят ровно. */}
-        <span
-          aria-hidden
-          className={cn('w-[4px] shrink-0', working && 'tv-working')}
-          style={{ height: photoHeight, borderRadius: '0 2px 2px 0' }}
-        />
-        <div className="ml-[12px] whitespace-nowrap leading-[1.3]">
-          <p className="font-semibold" style={{ fontSize: fitFont(name, width, base) }}>
-            {name}
-          </p>
-          <p
-            className={cn('tabular-nums', late ? 'tv-late font-semibold' : work === undefined && 'tv-second')}
-            style={{ fontSize: fitFont(status, width, small) }}
-          >
-            {status}
-          </p>
-          {/* Высоты на три строки нет — остаются имя и заказ или статус. */}
-          {height >= 84 && note !== null && (
-            <p className="tv-second tabular-nums" style={{ fontSize: fitFont(note, width, Math.min(19, small), 0.54) }}>
-              {late && <span className="tv-late">{text.overdue}</span>}
-              {late ? note.slice(text.overdue.length) : note}
-            </p>
-          )}
-          {fourth !== null && (
-            <p className="tv-second tabular-nums" style={{ fontSize: fitFont(fourth, width, Math.min(19, small), 0.54) }}>
-              {fourth}
-            </p>
-          )}
-        </div>
-      </div>
-    </article>
-  );
-}
-
-function SectionColumn({
-  data,
-  columns,
-  rowHeight,
-  locale,
-  text,
-}: {
+function SectionPanel({ data, fitCount, locale, text }: {
   readonly data: SectionData;
-  readonly columns: number;
-  readonly rowHeight: number;
+  /** На сколько человек рассчитан размер плитки: у соседних блоков он общий. */
+  readonly fitCount: number;
   readonly locale: Locale;
   readonly text: TvText;
 }): ReactElement {
+  const [ref, area] = useSize();
   const { section, people, off, unit } = data;
+  const box = { width: area.width, height: area.height, gap: TILE_GAP };
+  const common = fitTileGrid(Math.max(fitCount, 1), box);
+  // Плитка общая, а рядов — сколько нужно своим людям при том же числе колонок.
+  const cols = Math.max(1, ...common.rows);
   const count = people?.length ?? 0;
-  const perColumn = Math.max(1, Math.ceil(count / columns));
+  const rowCount = Math.ceil(count / cols);
+  const rows = Array.from({ length: rowCount }, (_, row) => Math.floor(count / rowCount) + (row < count % rowCount ? 1 : 0));
 
   return (
-    <section style={span(columns)}>
-      <Heading
-        title={WALL_SECTION_LABELS[locale][section]}
-        note={people === null ? null : text.of(count, count + off.length)}
-      />
-      {people !== null && count === 0 && (
-        <p className="tv-second pt-[22px] text-[20px]">{off.length > 0 ? text.nobodyOnShift : text.emptyGroup}</p>
-      )}
-      <div className="flex pt-[10px]">
-        {Array.from({ length: columns }, (_, column) => (
-          <div key={column} style={{ width: COLUMN, marginLeft: column === 0 ? 0 : COLUMN_GAP }}>
-            {/* Внутренних id на ТВ нет — ключ по имени и месту. */}
-            {(people ?? []).slice(column * perColumn, (column + 1) * perColumn).map((person, index) => (
-              <PersonRow
-                key={`${person.fullName}-${index.toString()}`}
-                person={person}
-                section={section}
-                unit={unit}
-                height={rowHeight}
-                locale={locale}
-                text={text}
-              />
-            ))}
-          </div>
-        ))}
+    <section className="surface-card flex h-full min-h-0 flex-col px-[19px] pb-[17px] pt-[14px]">
+      <h2 className="wall-row mb-[10px] flex items-center gap-[10px] text-[25px] font-bold leading-[34px] text-primary">
+        <span className="shrink-0 text-accent">{SECTION_ICON[section]}</span>
+        <span className="whitespace-nowrap">{WALL_SECTION_LABELS[locale][section]}</span>
+        <span aria-hidden className="flex-1" />
+        {people !== null && (
+          <span className="whitespace-nowrap text-[19px] font-medium text-secondary">
+            {text.onShift} {text.of(count, count + off.length)}
+          </span>
+        )}
+      </h2>
+      <div ref={ref} className="min-h-0 flex-1">
+        {people === null ? (
+          <div className="h-full animate-pulse rounded-[15px] bg-ink/[0.04]" aria-busy="true" />
+        ) : count === 0 ? (
+          <p className="grid h-full place-items-center text-center text-[20px] text-muted">{off.length > 0 ? text.nobodyOnShift : text.emptyGroup}</p>
+        ) : (
+          area.width > 0 && (
+            <div className="flex h-full flex-col justify-center">
+              {rows.map((size, row) => {
+                const start = rows.slice(0, row).reduce((sum, value) => sum + value, 0);
+                return (
+                  <div key={row} className="flex justify-center" style={{ marginTop: row === 0 ? 0 : TILE_GAP }}>
+                    {/* Внутренних id на ТВ нет — ключ по имени и месту. */}
+                    {people.slice(start, start + size).map((person, index) => (
+                      <div key={`${person.fullName}-${(start + index).toString()}`} style={{ marginLeft: index === 0 ? 0 : TILE_GAP }}>
+                        <WallTile
+                          person={person}
+                          section={section}
+                          unit={unit}
+                          width={common.width}
+                          height={common.height}
+                          locale={locale}
+                          text={text}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
       </div>
     </section>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/*                                  Очереди                                   */
+/*                               Не на смене                                  */
 /* -------------------------------------------------------------------------- */
 
-const QUEUE_ROW = 62;
-/** Заголовок второй очереди с отступом сверху. */
-const QUEUE_HEADING = 46 + 26 + 10;
+/** Человек в полосе: столько занимают фото, фамилия и «Смена закрыта». */
+const OFF_WIDTH = 182;
+const OFF_PER_ROW = 8;
+/** Больше двух рядов — только фамилии: иначе полоса отнимала бы место у блоков. */
+const OFF_NAMES_FROM = OFF_PER_ROW * 2 + 1;
+const OFF_NAME_WIDTH = 145;
+const OFF_NAMES_PER_ROW = 10;
 
-function QueueRow({
-  item,
-  now,
-  height,
-  locale,
-  text,
-}: {
+/**
+ * Кто не на смене — внизу, мелко и приглушённо: видно, что про человека не
+ * забыли, но внимание остаётся на тех, кто работает. Утром, пока не
+ * отметился никто, в ней одни фамилии, а блоки над ней пустые.
+ */
+function OffShift({ people, locale, text }: {
+  readonly people: readonly TvPerson[];
+  readonly locale: Locale;
+  readonly text: TvText;
+}): ReactElement {
+  const namesOnly = people.length >= OFF_NAMES_FROM;
+  const width = namesOnly ? OFF_NAME_WIDTH : OFF_WIDTH;
+  const perRow = namesOnly ? OFF_NAMES_PER_ROW : OFF_PER_ROW;
+
+  return (
+    <section className="surface-card flex shrink-0 items-center px-[19px] py-[6px]">
+      <h2 className="w-[270px] shrink-0 whitespace-nowrap text-[21px] font-semibold text-secondary">
+        {WALL_LANE_LABELS[locale].off}
+        <span className="ml-[12px] rounded-full bg-ink/[0.07] px-[12px] text-[19px] tabular-nums">{people.length.toString()}</span>
+      </h2>
+      <ul className="grid" style={{ gridTemplateColumns: `repeat(${perRow.toString()}, ${width.toString()}px)` }}>
+        {people.map((person, index) => {
+          const name = person.fullName.trim().split(/\s+/)[0] ?? person.fullName;
+          const key = `${person.fullName}-${index.toString()}`;
+          if (namesOnly) {
+            return (
+              <li
+                key={key}
+                className="whitespace-nowrap leading-[28px] text-secondary"
+                style={{ fontSize: nameFont(name, OFF_NAME_WIDTH, MIN_FONT) }}
+              >
+                {name}
+              </li>
+            );
+          }
+          return (
+            <li key={key} className="flex h-[52px] items-center">
+              <PersonPhoto
+                name={person.fullName}
+                photoUrl={person.photoUrl}
+                variant="podium"
+                dimmed
+                noPhotoLabel={text.noPhoto}
+                className="h-[40px] w-[40px] shrink-0 rounded-full opacity-70"
+              />
+              <div className="ml-[9px] whitespace-nowrap leading-[20px]">
+                <p className="font-medium text-secondary" style={{ fontSize: nameFont(name, OFF_WIDTH - 40, MIN_FONT) }}>
+                  {name}
+                </p>
+                <p className="text-[16px] text-muted">{LIVE_STATUS_LABELS[locale][person.status]}</p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                             Лучшие и очереди                               */
+/* -------------------------------------------------------------------------- */
+
+const MEDAL: Readonly<Record<number, string>> = {
+  1: 'bg-gradient-to-br from-[#f6d58b] to-[#c9962e] text-[#2b1d05]',
+  2: 'bg-gradient-to-br from-[#eef2f4] to-[#9eaab1] text-[#1d2427]',
+  3: 'bg-gradient-to-br from-[#efb58c] to-[#a8643a] text-[#2b1405]',
+};
+
+function Leaders({ board, locale, text }: { readonly board: TvBoardData; readonly locale: Locale; readonly text: TvText }): ReactElement | null {
+  const entries = board.podium.entries.slice(0, 3);
+  if (entries.length === 0) return null;
+  const month = Number.parseInt(board.podium.month.slice(5, 7), 10);
+
+  return (
+    <section className="surface-card shrink-0 px-[19px] pb-[9px] pt-[13px]">
+      <h2 className="wall-row mb-[10px] flex items-center gap-[8px] text-[22px] font-bold text-primary">
+        <Crown aria-hidden className="h-[1.1em] w-[1.1em] fill-[#f2c94c] text-[#b8860b]" />
+        {/* Узбекская фраза начинается с месяца — с прописной, как и русская. */}
+        <span className="inline-block first-letter:uppercase">{text.leaders(monthName(month, locale).toLowerCase())}</span>
+      </h2>
+      <ol className="grid grid-cols-3">
+        {entries.map((entry, index) => {
+          const place = index + 1;
+          return (
+            <li key={`${entry.fullName}-${place.toString()}`} className="min-w-0 text-center leading-tight">
+              <div className="relative mx-auto h-[54px] w-[54px]">
+                <PersonPhoto
+                  name={entry.fullName}
+                  photoUrl={entry.photoUrl}
+                  variant="podium"
+                  noPhotoLabel={text.noPhoto}
+                  className={cn(
+                    'h-[54px] w-[54px] rounded-full border-2',
+                    place === 1 ? 'border-[#e9c46a]' : place === 2 ? 'border-[#c9d3d8]' : 'border-[#d9945f]',
+                  )}
+                />
+                <span
+                  className={cn(
+                    'absolute -bottom-[5px] -right-[9px] grid h-[28px] w-[28px] place-items-center rounded-full border-2 border-panel text-[17px] font-bold leading-none',
+                    MEDAL[place],
+                  )}
+                >
+                  {place.toString()}
+                </span>
+              </div>
+              <p className="mt-[6px] truncate text-[18px] font-semibold text-primary">
+                {entry.fullName.trim().split(/\s+/)[0] ?? entry.fullName}
+              </p>
+              <p className="whitespace-nowrap font-bold tabular-nums text-primary">
+                <span className="text-[23px]">{formatNumber(entry.value, 0)}</span>
+                <span className="ml-[4px] text-[18px] font-medium text-secondary">{text.unit[board.unit]}</span>
+              </p>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function QueueRow({ height, item, now, locale, text }: {
+  readonly height: number;
   readonly item: TvQueueItem;
   readonly now: number;
-  readonly height: number;
   readonly locale: Locale;
   readonly text: TvText;
 }): ReactElement {
@@ -470,131 +662,94 @@ function QueueRow({
       ? item.deadline === null
         ? null
         : text.deadline(formatIsoDateShort(item.deadline))
-      : (item.status === QueueStatus.TAKEN ? text.inWork : text.waiting)(text.duration(minutes));
-  const who = item.performers[0];
+      : item.status === QueueStatus.TAKEN
+        ? text.inWork(text.duration(minutes))
+        : text.waiting(text.duration(minutes));
 
   return (
-    <li className="flex flex-col justify-center whitespace-nowrap" style={{ height }}>
-      <p className="flex items-baseline justify-between leading-[28px]">
-        <span className="text-[21px] font-semibold tabular-nums">{item.orderNumber}</span>
-        <span className={cn('text-[18px] tabular-nums', item.overdue ? 'tv-late' : 'tv-second')}>
-          {timing ?? (item.overdue ? text.overdue : null)}
-        </span>
-      </p>
-      <p className="tv-second truncate text-[18px] leading-[24px]">
-        {QUEUE_STATUS_LABELS[locale][item.status]}
-        {who !== undefined && ` · ${shortName(who.name)}`}
-      </p>
+    <li className="wall-row flex items-center gap-[12px] border-t border-ink/10 leading-[1.3] first:border-t-0" style={{ height }}>
+      {item.performers[0] !== undefined && (
+        <PersonPhoto
+          name={item.performers[0].name}
+          photoUrl={item.performers[0].photoUrl}
+          variant="podium"
+          noPhotoLabel={text.noPhoto}
+          className="h-[48px] w-[48px] shrink-0 rounded-full border-2 border-panel"
+        />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="wall-row flex items-center justify-between gap-[10px]">
+          <span className="shrink-0 font-mono text-[24px] font-bold tracking-tight text-primary">{item.orderNumber}</span>
+          <span className={cn('truncate rounded-full border px-[10px] text-[18px] font-semibold', QUEUE_STYLE[item.status])}>
+            {QUEUE_STATUS_LABELS[locale][item.status]}
+          </span>
+        </p>
+        <p className="wall-row flex items-baseline justify-between gap-[10px] text-[18px] text-secondary">
+          <span className="truncate">
+            {item.performers.length === 0 ? text.noPerformer : item.performers.map((person) => shortName(person.name)).join(', ')}
+          </span>
+          {/* Просрочен — срок красным: отдельной строкой он съедал место у следующего заказа. */}
+          {(timing !== null || item.overdue) && (
+            <span className={cn('shrink-0 tabular-nums', item.overdue && 'font-semibold text-danger')}>{timing ?? text.overdue}</span>
+          )}
+        </p>
+      </div>
     </li>
   );
 }
 
-function QueueColumn({
-  queues,
-  showQc,
-  showCornice,
-  columns,
-  height,
-  locale,
-  text,
-}: {
-  /** `null` — очереди ещё грузятся. */
-  readonly queues: TvWallQueues | null;
-  readonly showQc: boolean;
-  readonly showCornice: boolean;
-  readonly columns: number;
-  readonly height: number;
+/** Номер, исполнитель и воздух вокруг них. */
+const QUEUE_ROW_MIN = 55;
+
+function QueueCard({ title, icon, queue, locale, text }: {
+  readonly title: string;
+  readonly icon: ReactElement;
+  /** `null` — очередь ещё грузится. */
+  readonly queue: TvQueueList | null;
   readonly locale: Locale;
   readonly text: TvText;
 }): ReactElement {
   const now = useNow();
-  const both = showQc && showCornice;
-  const slots = Math.max(2, Math.floor((height - (both ? QUEUE_HEADING : 0)) / QUEUE_ROW));
-  const rowHeight = (height - (both ? QUEUE_HEADING : 0)) / slots;
-  const qcTotal = queues?.qc?.items.length ?? 0;
-  const corniceTotal = queues?.cornice?.items.length ?? 0;
-  // Место пополам; короткая очередь отдаёт лишнее длинной.
-  const half = Math.floor(slots / 2);
-  const qcRows = both ? Math.max(1, Math.min(qcTotal, Math.max(half, slots - corniceTotal))) : slots;
+  const [ref, area] = useSize();
+  const items = queue?.items ?? [];
+  const total = queue?.total ?? 0;
 
-  const list = (title: string, queue: TvQueueList | null | undefined, rows: number, first: boolean): ReactElement => (
-    <div style={{ marginTop: first ? 0 : 26 }}>
-      <Heading title={title} note={queue == null ? null : queue.total.toString()} />
-      <ul className="pt-[10px]">
-        {queue?.total === 0 && (
-          <li className="tv-second flex items-center text-[20px]" style={{ height: rowHeight }}>
-            {text.queueEmpty}
-          </li>
+  // Лишняя высота делится между строками поровну: очередь доходит до низа карточки ровно.
+  const fits = Math.max(1, Math.floor(area.height / QUEUE_ROW_MIN));
+  const visible = items.slice(0, fits);
+
+  return (
+    <section className="surface-card flex min-h-0 flex-1 flex-col px-[19px] pb-[10px] pt-[14px]">
+      <h2 className="wall-row mb-[6px] flex items-center gap-[10px] text-[25px] font-bold leading-[34px] text-primary">
+        <span className="text-accent">{icon}</span>
+        <span className="whitespace-nowrap">{title}</span>
+        <span aria-hidden className="flex-1" />
+        <span className="rounded-full bg-ink/[0.07] px-[0.6em] text-[0.85em] tabular-nums">{total.toString()}</span>
+      </h2>
+      <div ref={ref} className="min-h-0 flex-1 overflow-hidden">
+        {queue === null ? (
+          <div className="h-full animate-pulse rounded-[12px] bg-ink/[0.04]" aria-busy="true" />
+        ) : total === 0 ? (
+          <p className="wall-row flex h-full items-center justify-center gap-[10px] text-[20px] text-secondary">
+            <PackageCheck aria-hidden className="h-[1.2em] w-[1.2em]" />
+            <span>{text.queueEmpty}</span>
+          </p>
+        ) : (
+          <ul>
+            {visible.map((item) => (
+              <QueueRow
+                key={item.orderNumber}
+                height={area.height / fits}
+                item={item}
+                now={now}
+                locale={locale}
+                text={text}
+              />
+            ))}
+          </ul>
         )}
-        {(queue?.items ?? []).slice(0, rows).map((item) => (
-          <QueueRow key={item.orderNumber} item={item} now={now} height={rowHeight} locale={locale} text={text} />
-        ))}
-      </ul>
-    </div>
-  );
-
-  return (
-    <aside style={span(columns)}>
-      {showQc && list(text.qcTitle, queues?.qc, qcRows, true)}
-      {showCornice && list(text.corniceTitle, queues?.cornice, both ? slots - qcRows : slots, !showQc)}
-    </aside>
-  );
-}
-
-/* -------------------------------------------------------------------------- */
-/*                         Низ: лучшие и не на смене                          */
-/* -------------------------------------------------------------------------- */
-
-function Footer({
-  board,
-  off,
-  locale,
-  text,
-}: {
-  /** Цех: лучшие за месяц — по швеям. `null` — цеха на экране нет. */
-  readonly board: TvBoardData | null;
-  readonly off: readonly TvPerson[];
-  readonly locale: Locale;
-  readonly text: TvText;
-}): ReactElement | null {
-  const best = board?.podium.entries.slice(0, 3) ?? [];
-  if (best.length === 0 && off.length === 0) return null;
-  const month = board === null ? 1 : Number.parseInt(board.podium.month.slice(5, 7), 10);
-  const reasons = [LiveStatus.DAY_OFF, LiveStatus.ABSENT, LiveStatus.FINISHED]
-    .map((status) => ({ status, names: off.filter((person) => person.status === status).map((p) => surname(p.fullName)) }))
-    .filter((reason) => reason.names.length > 0);
-
-  return (
-    <footer className="tv-line shrink-0 border-t pt-[16px] text-[20px] leading-[28px]" style={GRID}>
-      {best.length > 0 && board !== null && (
-        <div className="whitespace-nowrap" style={span(2)}>
-          {/* Узбекская фраза начинается с месяца — с прописной, как и русская. */}
-          <p className="font-semibold first-letter:uppercase">{text.leaders(monthName(month, locale).toLowerCase())}</p>
-          <p className="tv-second">
-            {best.map((entry, index) => (
-              <span key={entry.fullName} className="mr-[22px]">
-                {(index + 1).toString()}. {surname(entry.fullName)}{' '}
-                <span className="tv-ink tabular-nums">{formatNumber(entry.value, 0)}</span>
-              </span>
-            ))}
-          </p>
-        </div>
-      )}
-      {off.length > 0 && (
-        <div style={span(best.length > 0 ? 4 : 6)}>
-          <p className="font-semibold">
-            {WALL_LANE_LABELS[locale].off} <span className="tv-second font-normal">{off.length.toString()}</span>
-          </p>
-          <p className="tv-second">
-            {reasons.map((reason) => (
-              <span key={reason.status} className="mr-[22px]">
-                {LIVE_STATUS_LABELS[locale][reason.status]}: {reason.names.join(', ')}
-              </span>
-            ))}
-          </p>
-        </div>
-      )}
-    </footer>
+      </div>
+    </section>
   );
 }
 
@@ -626,87 +781,82 @@ export function TvWall({
   readonly overlay?: ReactNode;
 }): ReactElement {
   const text = TV_TEXT[locale];
+  const workshop = groups.find((entry) => entry.group === MonitorGroup.WORKSHOP) ?? null;
+  const installation = groups.find((entry) => entry.group === MonitorGroup.INSTALLATION) ?? null;
+
   const sections = WALL_SECTIONS.map((section) => sectionData(section, groups)).filter((data) => data !== null);
-  const workshop = groups.find((entry) => entry.group === MonitorGroup.WORKSHOP);
-  const showCornice = groups.some((entry) => entry.group === MonitorGroup.INSTALLATION);
-  const both = workshop !== undefined && showCornice;
-  // Шесть колонок заняты всегда: одна группа на экране делит их между собой.
-  const columnsOf = (section: WallSection): number =>
-    both ? (section === 'sewing' ? 2 : 1) : section === 'sewing' ? 3 : section === 'ironing' ? 1 : 2;
+  const top = sections.filter((data) => data.section === 'sewing');
+  const bottom = sections.filter((data) => data.section !== 'sewing');
+  const off = sections.flatMap((data) => data.off);
+  const bottomCount = Math.max(1, ...bottom.map((data) => data.people?.length ?? 0));
 
   return (
-    <div className={cn('tv-wall', idle && 'cursor-none')}>
+    <div
+      className={cn(
+        'app-canvas tv-wall fixed inset-0 overflow-hidden',
+        idle && 'cursor-none',
+      )}
+    >
       <WallCanvas>
         <WallHeader
           groups={groups}
+          queues={queues}
           branchName={branchName}
           lastSuccessAt={lastSuccessAt}
           stale={stale}
           locale={locale}
           text={text}
         />
-        <WallBody
-          sections={sections}
-          columnsOf={columnsOf}
-          renderQueues={(height) => (
-            <QueueColumn
-              queues={queues}
-              showQc={workshop !== undefined}
-              showCornice={showCornice}
-              columns={both ? 1 : 2}
-              height={height}
-              locale={locale}
-              text={text}
-            />
+
+        <div className="flex min-h-0 flex-1 flex-col">
+          {workshop !== null && (
+            <div className="grid min-h-0 grid-cols-4 gap-[19px]" style={{ flex: '1.2 1 0' }}>
+              {top.map((data) => (
+                <div key={data.section} className="col-span-3 min-h-0">
+                  <SectionPanel data={data} fitCount={data.people?.length ?? 0} locale={locale} text={text} />
+                </div>
+              ))}
+              <aside className="wall-col flex min-h-0 flex-col gap-[19px]">
+                {workshop.board !== null && <Leaders board={workshop.board} locale={locale} text={text} />}
+                <QueueCard
+                  title={text.qcTitle}
+                  icon={<ShieldCheck aria-hidden className="h-[1em] w-[1em]" />}
+                  queue={queues === null ? null : queues.qc}
+                  locale={locale}
+                  text={text}
+                />
+              </aside>
+            </div>
           )}
-          locale={locale}
-          text={text}
-        />
-        <Footer board={workshop?.board ?? null} off={sections.flatMap((data) => data.off)} locale={locale} text={text} />
-      </WallCanvas>
-      {overlay}
-    </div>
-  );
-}
-
-function WallBody({
-  sections,
-  columnsOf,
-  renderQueues,
-  locale,
-  text,
-}: {
-  readonly sections: readonly SectionData[];
-  readonly columnsOf: (section: WallSection) => number;
-  readonly renderQueues: (height: number) => ReactElement;
-  readonly locale: Locale;
-  readonly text: TvText;
-}): ReactElement {
-  const [ref, area] = useSize();
-  const rows = Math.max(
-    MIN_ROWS,
-    ...sections.map((data) => Math.ceil((data.people?.length ?? 0) / columnsOf(data.section))),
-  );
-  // 46 — заголовок с линией, 10 — отступ под ним.
-  const height = area.height - 46 - 10;
-
-  return (
-    <div ref={ref} className="mb-[18px] mt-[34px] min-h-0 flex-1 overflow-hidden">
-      {height > 0 && (
-        <div style={GRID}>
-          {sections.map((data) => (
-            <SectionColumn
-              key={data.section}
-              data={data}
-              columns={columnsOf(data.section)}
-              rowHeight={height / rows}
-              locale={locale}
-              text={text}
-            />
-          ))}
-          {renderQueues(height)}
+          <div
+            className="grid min-h-0 gap-[19px]"
+            style={{
+              flex: '1 1 0',
+              marginTop: workshop === null ? 0 : 19,
+              gridTemplateColumns: `repeat(${(bottom.length + (installation === null ? 0 : 1)).toString()}, minmax(0, 1fr))`,
+            }}
+          >
+            {bottom.map((data) => (
+              <SectionPanel key={data.section} data={data} fitCount={bottomCount} locale={locale} text={text} />
+            ))}
+            {installation !== null && (
+              <div className="flex min-h-0 flex-col">
+                <QueueCard
+                  title={text.corniceTitle}
+                  icon={<Ruler aria-hidden className="h-[1em] w-[1em]" />}
+                  queue={queues === null ? null : queues.cornice}
+                  locale={locale}
+                  text={text}
+                />
+              </div>
+            )}
+          </div>
         </div>
-      )}
+
+        {off.length > 0 && <OffShift people={off} locale={locale} text={text} />}
+      </WallCanvas>
+
+      {overlay}
     </div>
   );
 }
@@ -714,10 +864,11 @@ function WallBody({
 /** Экран вместо табло: ссылка недействительна или групп на ней нет. */
 export function TvMessage({ title, hint }: { readonly title: string; readonly hint: string }): ReactElement {
   return (
-    <div className="tv-wall grid place-items-center p-8 text-center">
-      <div>
-        <h1 className="text-[clamp(28px,3vw,88px)] font-semibold tracking-tight">{title}</h1>
-        <p className="tv-second mt-[1vw] text-[clamp(16px,1.4vw,40px)]">{hint}</p>
+    <div className="app-canvas tv-wall fixed inset-0 grid place-items-center p-8 text-center">
+      <div className="space-y-[1vw]">
+        <span aria-hidden className="mx-auto block h-px w-[4vw] bg-brass" />
+        <h1 className="text-[clamp(28px,3vw,88px)] font-bold tracking-tight text-primary">{title}</h1>
+        <p className="text-[clamp(16px,1.4vw,40px)] text-secondary">{hint}</p>
       </div>
     </div>
   );
