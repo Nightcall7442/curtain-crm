@@ -69,7 +69,10 @@ describe('planWall', () => {
   });
 
   it('большой цех: плитка не уже фамилии', () => {
-    for (const row of plan([18, 4, 8, 8, 1]).rows) expect(row.tileWidth).toBeGreaterThan(100);
+    // Ширина заголовков — как на экране: «Швеи 18 из 26», «Утюг 4 из 4» и так далее.
+    const headings = [235, 200, 288, 302, 186];
+    const panels = [18, 4, 8, 8, 1].map((count, index) => ({ count, minWidth: headings[index] ?? 0 }));
+    for (const row of planWall(panels, area).rows) expect(row.tileWidth).toBeGreaterThan(100);
   });
 
   it('блоков нет — рядов нет', () => {
