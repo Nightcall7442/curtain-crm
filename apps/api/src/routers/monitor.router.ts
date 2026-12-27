@@ -6,6 +6,7 @@ import { idSchema } from '../lib/schemas';
 import { orderDispatchProcedure } from '../middleware/roleGuard.middleware';
 import { loadQueues } from '../services/monitor.queues';
 import { buildBoard, buildPerson } from '../services/monitor.service';
+import { loadSmmStaff } from '../services/monitor.staff';
 import { router } from '../trpc';
 import { boardPhotosRouter } from './boardPhotos.router';
 import { workPlansRouter } from './workPlans.router';
@@ -33,12 +34,14 @@ export const monitorRouter = router({
       }),
     ),
 
-  /** Очереди ТВ «всё сразу»: контроль качества и карнизы — номер, исполнитель, статус. */
+  /** ТВ «всё сразу»: очереди ОТК и карнизов — номер, исполнитель, статус — и блок SMM. */
   queues: orderDispatchProcedure
     .input(z.object({ branchId: idSchema.optional() }).default({}))
-    .query(({ ctx, input }) =>
-      loadQueues(ctx.db, { branchId: input.branchId ?? null, now: new Date(), previewOnly: false }),
-    ),
+    .query(async ({ ctx, input }) => {
+      const params = { branchId: input.branchId ?? null, now: new Date(), previewOnly: false };
+      const [queues, smm] = await Promise.all([loadQueues(ctx.db, params), loadSmmStaff(ctx.db, params)]);
+      return { ...queues, smm };
+    }),
 
   /**
    * Карточка человека: вся очередь, 30 дней выработки, смена сегодня, фото.

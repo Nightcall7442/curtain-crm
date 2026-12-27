@@ -6,6 +6,7 @@ import { findActiveDisplayLink, touchDisplayLinkSeen } from '../services/display
 import { loadQueues } from '../services/monitor.queues';
 import { toDisplayBoard, toDisplayQueues } from '../services/monitor.redact';
 import { buildBoard } from '../services/monitor.service';
+import { loadSmmStaff } from '../services/monitor.staff';
 import { baseProcedure, router } from '../trpc';
 
 /**
@@ -50,7 +51,7 @@ export const displayRouter = router({
   /**
    * Очереди ТВ по ссылке: ОТК — только если на ссылке есть цех, карнизы —
    * если есть установщики. Выключенная группа — `null`, а не отказ: экран
-   * «всё сразу» один, и он рисует то, что ему разрешено.
+   * «всё сразу» один, и он рисует то, что ему разрешено. Блок SMM — вместе с цехом.
    */
   queues: baseProcedure
     .input(z.object({ token: z.string().min(20).max(100) }))
@@ -60,7 +61,11 @@ export const displayRouter = router({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Ссылка недействительна' });
       }
 
-      const queues = await loadQueues(ctx.db, { branchId: link.branchId, now: new Date(), previewOnly: true });
-      return toDisplayQueues(queues, { qc: link.showWorkshop, cornice: link.showInstallation });
+      const params = { branchId: link.branchId, now: new Date(), previewOnly: true };
+      const [queues, smm] = await Promise.all([
+        loadQueues(ctx.db, params),
+        link.showWorkshop ? loadSmmStaff(ctx.db, params) : Promise.resolve([]),
+      ]);
+      return { ...toDisplayQueues(queues, { qc: link.showWorkshop, cornice: link.showInstallation }), smm };
     }),
 });

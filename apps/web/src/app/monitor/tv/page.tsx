@@ -51,6 +51,7 @@ function ManagerTv(): ReactElement {
           ? null
           : {
               qc: shown.includes(MonitorGroup.WORKSHOP) ? queues.data.qc : null,
+              smm: shown.includes(MonitorGroup.WORKSHOP) ? queues.data.smm : [],
               cornice: shown.includes(MonitorGroup.INSTALLATION) ? queues.data.cornice : null,
             }
       }

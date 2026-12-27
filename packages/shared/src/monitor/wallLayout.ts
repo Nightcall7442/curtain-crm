@@ -33,44 +33,109 @@ export function wallLaneOf(status: LiveStatusName): WallLane {
   }
 }
 
-/** Крупнее — два человека на полэкрана выглядят плакатом, а не табло. */
-export const WALL_TILE_MAX = 250;
-/** Ниже этого в плитку не входят фото, имя и две строки под ним. */
-export const WALL_TILE_MIN_RATIO = 1.2;
-/** Выше этого портрет превращается в столб. */
-export const WALL_TILE_MAX_RATIO = 1.7;
+/** Ширина к высоте, при которой в плитке ровно встают портрет, имя и две строки. */
+const TILE_RATIO = 0.85;
+/** Пустая клетка хуже вытянутой плитки: соседи по блоку растянулись бы на её место. */
+const HOLE_COST = 2.5;
+const MAX_TILE_ROWS = 6;
 
-export interface TileGridFit {
+export interface WallPanelInput {
+  /** Сколько людей в блоке. */
+  readonly count: number;
+  /** Уже этого не входит заголовок блока. */
+  readonly minWidth: number;
+}
+
+export interface WallPlanArea {
   readonly width: number;
   readonly height: number;
-  /** Сколько плиток в каждом ряду: ряды отличаются не больше чем на одну. */
-  readonly rows: readonly number[];
+  /** Между блоками. */
+  readonly panelGap: number;
+  /** Между плитками. */
+  readonly tileGap: number;
+  /** Поля и заголовок блока: всё, что в нём не плитки. */
+  readonly chromeX: number;
+  readonly chromeY: number;
+}
+
+export interface WallPanelPlan {
+  /** Номер блока во входном списке. */
+  readonly index: number;
+  readonly cols: number;
+  readonly width: number;
+}
+
+export interface WallPlan {
+  readonly tileHeight: number;
+  readonly rows: readonly {
+    readonly tileRows: number;
+    readonly tileWidth: number;
+    readonly height: number;
+    readonly panels: readonly WallPanelPlan[];
+  }[];
 }
 
 /**
- * Наибольшая плитка, при которой `count` человек видны сразу, без прокрутки.
+ * Раскладка блоков: не плитки под рамку, а рамки под плитки.
  *
- * Перебираются числа рядов. Люди делятся по рядам поровну (7 — это 4 и 3, а
- * не 6 и 1), поэтому блок остаётся симметричным при любом числе людей.
+ * Блоки идут рядами во всю ширину. Ширина блока — по числу его колонок,
+ * высота — по числу рядов плиток, поэтому плитки заполняют блок до краёв,
+ * высота у них одна на весь экран, а ширина — одна на ряд блоков. Порядок
+ * блоков не меняется. Вариантов сотни, поэтому перебираются все: выигрывает
+ * тот, где плитки ближе к портрету и меньше пустых клеток.
  */
-export function fitTileGrid(
-  count: number,
-  area: { readonly width: number; readonly height: number; readonly gap: number },
-): TileGridFit {
-  let best: TileGridFit = { width: 0, height: 0, rows: [] };
-  for (let rows = 1; rows <= count; rows += 1) {
-    const cols = Math.ceil(count / rows);
-    const cellWidth = (area.width - (cols - 1) * area.gap) / cols;
-    const cellHeight = (area.height - (rows - 1) * area.gap) / rows;
-    const width = Math.floor(Math.min(cellWidth, cellHeight / WALL_TILE_MIN_RATIO, WALL_TILE_MAX));
-    // Ещё один ряд — только ради заметно более крупной плитки: трое в ряд ровнее, чем двое и один.
-    if (width > best.width * 1.15) {
-      best = {
-        width,
-        height: Math.floor(Math.min(cellHeight, width * WALL_TILE_MAX_RATIO)),
-        rows: Array.from({ length: rows }, (_, row) => Math.floor(count / rows) + (row < count % rows ? 1 : 0)),
-      };
+export function planWall(panels: readonly WallPanelInput[], area: WallPlanArea): WallPlan {
+  let best: WallPlan = { tileHeight: 0, rows: [] };
+  let bestCost = Number.POSITIVE_INFINITY;
+
+  const evaluate = (groups: readonly { readonly from: number; readonly to: number; readonly tileRows: number }[]): void => {
+    const allRows = groups.reduce((sum, group) => sum + group.tileRows, 0);
+    const gaps = (groups.length - 1) * area.panelGap + (allRows - groups.length) * area.tileGap;
+    const tileHeight = (area.height - gaps - groups.length * area.chromeY) / allRows;
+    if (tileHeight <= 0) return;
+
+    let cost = 0;
+    const rows = groups.map(({ from, to, tileRows }) => {
+      const inRow = panels.slice(from, to).map((panel, offset) => ({
+        ...panel,
+        index: from + offset,
+        cols: Math.max(1, Math.ceil(panel.count / tileRows)),
+      }));
+      const cols = inRow.reduce((sum, panel) => sum + panel.cols, 0);
+      const free =
+        area.width - (inRow.length - 1) * area.panelGap - inRow.length * area.chromeX - (cols - inRow.length) * area.tileGap;
+      const tileWidth = free / cols;
+      const stretch = Math.log(Math.max(tileWidth, 1) / tileHeight / TILE_RATIO);
+      const holes = inRow.reduce((sum, panel) => sum + panel.cols * tileRows - Math.max(panel.count, 1), 0);
+      // Вес — доля экрана, а не число плиток: одна плитка во всю ширину портит вид сильнее, чем девять ровных его чинят.
+      cost += (tileRows / allRows) * (stretch * stretch + (HOLE_COST * holes) / (cols * tileRows));
+      const planned = inRow.map((panel) => {
+        const width = panel.cols * tileWidth + (panel.cols - 1) * area.tileGap + area.chromeX;
+        // Обрезанный заголовок хуже любой плитки, но лучше пустого экрана.
+        if (width < panel.minWidth) cost += 100 * (panel.minWidth / width);
+        return { index: panel.index, cols: panel.cols, width };
+      });
+      const height = tileRows * tileHeight + (tileRows - 1) * area.tileGap + area.chromeY;
+      return { tileRows, tileWidth, height, panels: planned };
+    });
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { tileHeight, rows };
     }
-  }
+  };
+
+  const split = (from: number, groups: readonly { from: number; to: number; tileRows: number }[]): void => {
+    if (from === panels.length) {
+      if (groups.length > 0) evaluate(groups);
+      return;
+    }
+    for (let to = from + 1; to <= panels.length; to += 1) {
+      const tallest = Math.max(1, ...panels.slice(from, to).map((panel) => panel.count));
+      for (let tileRows = 1; tileRows <= Math.min(tallest, MAX_TILE_ROWS); tileRows += 1) {
+        split(to, [...groups, { from, to, tileRows }]);
+      }
+    }
+  };
+  split(0, []);
   return best;
 }

@@ -98,7 +98,7 @@ export interface MonitorPerson {
   readonly photoUrl: string | null;
   /** Только роли этой группы. */
   readonly roles: readonly RoleName[];
-  /** Блок на ТВ: швеи, утюг, карнизчики или установщики. */
+  /** Блок на ТВ (`wallSectionOf`). */
   readonly section: WallSection;
   readonly hiredAt: string | null;
   /** Ручная категория швеи, иначе расчётная; у выездных `null`. */
@@ -213,7 +213,7 @@ function sameMomentPreviousMonth(now: Date, monthStart: Date, prevMonthStart: Da
  * живут только здесь: профиль и списки сотрудников их не видят (просьба
  * заказчика — «фото только для табло»).
  */
-const photoUrlOf = async (
+export const photoUrlOf = async (
   person: Pick<GroupPersonRow, 'avatarStorageKey' | 'avatarPreviewKey'>,
   boardPhotos: BoardPhotoSet | undefined,
   status: LiveStatusName,

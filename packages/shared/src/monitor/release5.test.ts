@@ -5,7 +5,7 @@ import { CorniceStatus } from '../enums/corniceStatus.enum';
 import { OrderStatus } from '../enums/orderStatus.enum';
 import { BOARD_PHOTO_KIND_LABELS, boardPhotoKindOf } from './boardPhoto';
 import { corniceQueueStatusOf, qcQueueStatusOf, QC_QUEUE_ORDER_STATUSES } from './queues';
-import { fitTileGrid, WALL_LANE_LABELS, WALL_TILE_MAX, wallLaneOf } from './wallLayout';
+import { planWall, WALL_LANE_LABELS, wallLaneOf } from './wallLayout';
 import { wallSectionOf } from './wallSections';
 
 describe('фото табло по статусу', () => {
@@ -38,25 +38,42 @@ describe('полосы статусов на ТВ', () => {
   });
 });
 
-describe('fitTileGrid', () => {
-  const area = { width: 380, height: 370, gap: 10 };
+describe('planWall', () => {
+  const area = { width: 1375, height: 800, panelGap: 19, tileGap: 10, chromeX: 38, chromeY: 75 };
+  const plan = (counts: readonly number[]): ReturnType<typeof planWall> =>
+    planWall(counts.map((count) => ({ count, minWidth: 0 })), area);
 
-  it('все люди помещаются, ряды отличаются не больше чем на одного', () => {
-    for (const box of [area, { width: 1300, height: 370, gap: 10 }]) {
-      for (let count = 1; count <= 40; count += 1) {
-        const { width, height, rows } = fitTileGrid(count, box);
-        const cols = Math.max(...rows);
-        expect(rows.reduce((sum, value) => sum + value, 0)).toBe(count);
-        expect(cols - Math.min(...rows)).toBeLessThanOrEqual(1);
-        expect(cols * width + (cols - 1) * box.gap).toBeLessThanOrEqual(box.width);
-        expect(rows.length * height + (rows.length - 1) * box.gap).toBeLessThanOrEqual(box.height);
+  it('все люди помещаются, ряды блоков заполняют область ровно', () => {
+    for (const counts of [[4, 1, 1, 3, 1], [9, 2, 4, 4, 1], [18, 4, 8, 8, 1], [0, 0, 0, 0, 0], [26, 2, 5, 3, 2], [7]]) {
+      const { rows, tileHeight } = plan(counts);
+      expect(rows.flatMap((row) => row.panels.map((panel) => panel.index))).toEqual(counts.map((_, index) => index));
+      expect(tileHeight).toBeGreaterThan(0);
+      expect(rows.reduce((sum, row) => sum + row.height, 0) + (rows.length - 1) * area.panelGap).toBeCloseTo(area.height);
+      for (const row of rows) {
+        expect(row.panels.reduce((sum, panel) => sum + panel.width, 0) + (row.panels.length - 1) * area.panelGap).toBeCloseTo(area.width);
+        for (const panel of row.panels) expect(panel.cols * row.tileRows).toBeGreaterThanOrEqual(counts[panel.index] ?? 0);
       }
     }
   });
 
-  it('один человек — плитка не больше предела; никого — рядов нет', () => {
-    expect(fitTileGrid(1, { ...area, width: 3000, height: 2000 }).width).toBe(WALL_TILE_MAX);
-    expect(fitTileGrid(0, area).rows).toEqual([]);
+  it('заголовок не обрезается, если есть раскладка, где он входит', () => {
+    const { rows } = planWall([9, 2, 4, 4, 1].map((count) => ({ count, minWidth: 290 })), area);
+    for (const row of rows) for (const panel of row.panels) expect(panel.width).toBeGreaterThanOrEqual(290);
+  });
+
+  it('одиночка не растягивается на весь экран', () => {
+    for (const counts of [[4, 2, 1, 3, 1], [9, 2, 4, 4, 1], [18, 4, 8, 8, 1], [2, 0, 1, 1, 1], [6, 1, 1, 2, 1]]) {
+      const { rows, tileHeight } = plan(counts);
+      for (const row of rows) expect(row.tileWidth / tileHeight).toBeLessThan(1.8);
+    }
+  });
+
+  it('большой цех: плитка не уже фамилии', () => {
+    for (const row of plan([18, 4, 8, 8, 1]).rows) expect(row.tileWidth).toBeGreaterThan(100);
+  });
+
+  it('блоков нет — рядов нет', () => {
+    expect(plan([]).rows).toEqual([]);
   });
 });
 
